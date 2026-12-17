@@ -21,7 +21,7 @@ DEFAULT_VCVARS = (
 
 def sdk(ctx: dict[str, Any]) -> list[str]:
     """Prepare/verify ``{sdk}`` from the backend lock (idempotent)."""
-    kit_root = Path(__file__).resolve().parents[2]
+    kit_root = Path(ctx.get("kit") or Path(__file__).resolve().parents[2])
     bootstrap = (
         "import sys; "
         f"sys.path.insert(0, {str(kit_root)!r}); "

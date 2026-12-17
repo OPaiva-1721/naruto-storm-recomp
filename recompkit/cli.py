@@ -99,7 +99,8 @@ def _cmd_plan(args: argparse.Namespace) -> int:
 def _cmd_stage(args: argparse.Namespace) -> int:
     ctx = _context(args)
     stage = ctx.backend.stage(args.stage)
-    result = run_stage(ctx, stage, dry_run=args.dry_run, force=args.force, timeout=args.timeout)
+    result = run_stage(ctx, stage, dry_run=args.dry_run, force=args.force,
+                       timeout=args.timeout, no_timeout=args.no_timeout)
     if result["status"] == "skipped":
         return 0
     return 0
@@ -167,7 +168,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("stage")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--force", action="store_true", help="ignore the cache and run again")
-    p.add_argument("--timeout", type=float)
+    limit = p.add_mutually_exclusive_group()
+    limit.add_argument("--timeout", type=float)
+    limit.add_argument("--no-timeout", action="store_true",
+                       help="run without a time limit (interactive run; Ctrl+C stops an owned tree)")
 
     p = add("verify", "check manifest, cache and publication hygiene", _cmd_verify)
     p.add_argument("game")

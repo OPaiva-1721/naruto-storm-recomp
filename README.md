@@ -54,7 +54,7 @@ O perfil de referência do Naruto está em `ports/naruto-storm/port.toml`
 | `new <game>` | cria `ports/<game>/port.toml` a partir do template |
 | `discover <game>` | inspeciona o ELF e escreve `port.discovered.toml` (determinístico, diffável) |
 | `plan <game>` | grafo de estágios em ordem topológica e status: `cached`, `pending`, `stale`, `missing-input`, `skipped`, `disabled` |
-| `stage <game> <stage>` | executa **um** estágio (`--dry-run`, `--force`, `--timeout`) |
+| `stage <game> <stage>` | executa **um** estágio (`--dry-run`, `--force`, `--timeout`, `--no-timeout`) |
 | `verify <game>` | manifest × dump, integridade do cache, `--publication` varre o repo por artefatos de jogo |
 | `evidence <game> <scene>` | grava `evidence/<game>/<scene>.json` com resultado, ambiente e hashes |
 | `status <game>` | cenas declaradas × último resultado registrado |
@@ -92,13 +92,18 @@ Um estágio é **um comando** (ou um hook em `adapter.py`) com:
 
 - `inputs` — precisam existir antes; falta = erro acionável (ou `skipped` se `optional`).
 - `outputs` — precisam existir depois, e só podem ficar dentro de `build/<game>`.
-- `env` — variáveis expandidas com `{root}`, `{work}`, `{port}`, `{backend}`, `{elf}`, `{stem}`, `{game}`, `{prefix}`, `{title_id}`, `{sdk}`, `{binary}`, `{source}`.
+- `env` — variáveis expandidas com `{root}`, `{work}`, `{port}`, `{backend}`, `{elf}`, `{stem}`, `{game}`, `{prefix}`, `{title_id}`, `{sdk}`, `{binary}`, `{source}`, `{kit}`.
 - `needs` — ordena o grafo; `plan` detecta ciclo e dependência inexistente.
 - `harness = "owned"` — executa sob o harness de árvore de processos (Job Object
   no Windows, grupo de sessão no POSIX): no timeout o jogo e todos os
   descendentes são encerrados juntos. Só processos que o próprio harness
   iniciou são tocados.
 - `timeout` — limite em segundos do estágio (sobrescrito por `--timeout`).
+  Quando há limite efetivo, ele vai para o processo em `RECOMPKIT_TIMEOUT`
+  (segundos) — estágios wrapper usam isso para reservar o próprio tempo de
+  encerramento/conversão antes do harness cortar.
+- `--no-timeout` (CLI) — remove o limite do estágio (ex.: `run` interativo).
+  Ctrl+C encerra a árvore inteira de um estágio `owned`.
 
 Falha de comando inclui o final do log na mensagem (`error: ...: linha | linha`),
 além do caminho de `build/<game>/logs/<stage>.log`.
@@ -114,14 +119,14 @@ Crie `backends/<nome>/backend.toml` com `[[stages]]` (`name`, `cmd` **ou**
 (sequência de comandos, `vcvars` no Windows), crie `adapter.py` ao lado com
 uma função por `hook`. Nada no kit muda.
 
-O backend `ps3recomp` é o exemplo completo: 11 estágios (`sdk`, `discover`,
+O backend `ps3recomp` é o exemplo completo: 12 estágios (`sdk`, `discover`,
 `lift-load`, `lift`, `hle-nids`, `extract-spu`, `lift-spu`, `extract-jobs`,
-`lift-jobs`, `build`, `run`), um `lock.json`, três hooks (`sdk`, `lift_spu`,
-`build`) e dois scripts de estágio (`discover_stage.py`,
-`extract_jobs_stage.py`, mais o scanner `elf_jobs.py`). O `sdk` prepara `{sdk}`
-a partir do lock (clone `--no-checkout`, checkout do commit base, `sdk.patch`
-conferido por SHA-256, `git add -A` + `write-tree` comparado a
-`expected_tree`; clone em staging e só promove no fim; checkout existente é
+`lift-jobs`, `build`, `run`, `cap`), um `lock.json`, três hooks (`sdk`,
+`lift_spu`, `build`) e três scripts de estágio (`discover_stage.py`,
+`extract_jobs_stage.py`, `cap_stage.py`, mais o scanner `elf_jobs.py`). O `sdk`
+prepara `{sdk}` a partir do lock (clone `--no-checkout`, checkout do commit
+base, `sdk.patch` conferido por SHA-256, `git add -A` + `write-tree` comparado
+a `expected_tree`; clone em staging e só promove no fim; checkout existente é
 verificado e nunca resetado). O mesmo preparo pode ser chamado direto:
 `python -m recompkit.sdk --apply backends/ps3recomp/lock.json <destino>`.
 O `discover` roda o `gen_imports.py` do próprio SDK (imports/módulos reais via
@@ -132,11 +137,17 @@ de cada descritor plausível, reconciliando com dumps já presentes em
 ELF continua `source = "runtime-dump"`). O `extract-jobs` materializa esses
 binários em `{work}/spujobs` conferindo o sha256 (nunca sobrescreve arquivo
 existente divergente) e destrava o `lift-jobs`. O `run` usa
-`harness = "owned"` com timeout padrão de 120s.
+`harness = "owned"` com timeout padrão de 120s (ou `--no-timeout` para uma
+sessão interativa). O `cap` usa o mesmo harness com o protocolo de captura do
+runtime (`CAP_FRAMES` default `1500:1:1` → `RSX_CAP`, `RSX_CAP_DIR` em
+`CAP_DIR`, default `{work}/cap`): fica rodando até todos os
+`frame_XX/complete` existirem ou a janela acabar, grava `DRAW` por frame em
+`<CAP_DIR>/report.txt` e, no Windows, converte os BMPs via
+`<root>/tools/port_topng.ps1` (ou `CAP_TO_PNG`) quando o script existe.
 `tests/test_ps3recomp_backend.py` exercita o adapter contra stubs do SDK, com
 ELFs sintéticos que incluem descritores de job; `tests/test_sdk.py` exercita
-clone/patch/verificação contra repositórios Git locais temporários. Sem dump,
-SDK real ou rede.
+clone/patch/verificação contra repositórios Git locais temporários; o harness
+e o `cap` são exercitados com scripts sintéticos. Sem dump, SDK real ou rede.
 
 ## Limites conhecidos (v0.1)
 
@@ -146,6 +157,10 @@ SDK real ou rede.
 - Sem GUI e sem instalador: este é o motor, não o produto empacotado.
 - Estágios sem `harness = "owned"` usam timeout simples, que encerra só o
   processo direto. Use `owned` em qualquer estágio que possa gerar filhos.
+- O `cap` segue o protocolo de captura do runtime ps3recomp (`RSX_CAP` +
+  `frame_XX/complete`) e só converte BMPs no Windows, e quando acha
+  `tools/port_topng.ps1` (raiz do workspace) ou `CAP_TO_PNG`; a captura real
+  ainda não foi exercitada contra o runtime.
 - `discover` do ps3recomp depende de `gen_imports.py` do SDK. Jobs achados no
   ELF vêm de um scanner de `CellSpursJobHeader` (campos e limites do runtime);
   é estrutural, não prova que o jogo executa o job. Dumps de runtime continuam

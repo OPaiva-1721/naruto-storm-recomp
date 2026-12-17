@@ -6,7 +6,7 @@ from recompkit.context import make_context
 from recompkit.errors import ManifestError
 from recompkit.manifest import load_backend, load_port
 
-from fixtures import make_workspace
+from fixtures import REPO_ROOT, make_workspace
 
 
 class ManifestTests(unittest.TestCase):
@@ -97,6 +97,7 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(values["stem"], "EBOOT")
         self.assertEqual(values["prefix"], "demo")
         self.assertTrue(values["sdk"].endswith("external/ps3recomp"))
+        self.assertEqual(values["kit"], REPO_ROOT.as_posix())
         self.assertEqual(ctx.expand("{title_id}"), "BLES12345")
 
 

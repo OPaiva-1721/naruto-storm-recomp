@@ -71,7 +71,11 @@ pré-requisito de `discover`, `lift-load` e `extract-spu`. Por não declarar
 - Falha = erro tipado com `next:` (ação), nunca um traceback.
 - Cache = hash de (schema, kit, backend, versão, lock, comando, env declarado,
   hashes dos inputs, caminhos dos outputs). Saídas adulteradas invalidam o cache.
-- Estágio sem `outputs` (`run`) nunca é cacheado.
+- Estágio sem `outputs` (`run`, `cap`) nunca é cacheado.
+- `--no-timeout` remove o limite do estágio (execução interativa); com limite
+  efetivo o valor em segundos é exportado em `RECOMPKIT_TIMEOUT`, para estágios
+  wrapper (como o `cap`) reservarem tempo de conversão antes do corte do
+  harness.
 - `run_stage` nunca roda pré-requisitos; `plan` mostra o grafo (`needs`) e o
   status de cada um.
 
@@ -106,6 +110,15 @@ Object e só então retomado; no timeout o Job Object inteiro é encerrado. No
 POSIX o filho ganha sessão própria e o grupo é sinalizado. Resolve o problema
 launcher → jogo que o `tools/port.py` do Naruto tratava à mão.
 
+O harness também espera marcadores de conclusão (`done_paths`): a árvore fica
+viva até todos existirem, mesmo que o filho direto já tenha saído com 0; então
+é encerrada e o estágio é sucesso. É o que o estágio `cap` usa para parar o
+jogo assim que todos os `frame_XX/complete` estão em disco. Com
+`--no-timeout` (`timeout=None`) não há corte por tempo: um `run` interativo
+roda até o jogo sair e Ctrl+C encerra a árvore inteira. Quando há limite
+efetivo, ele é exportado em `RECOMPKIT_TIMEOUT` para estágios wrapper (como o
+`cap`) reservarem tempo de conversão antes do corte do harness.
+
 O `discover` do kit nunca é servido do cache: descoberta reflete o dump e a
 pasta de jobs no momento.
 
@@ -136,7 +149,11 @@ manual mas continua opcional quando não há job algum.
 
 ## Feito depois do desenho inicial
 
-- `harness = "owned"` + `timeout` de estágio (árvore de processos).
+- `harness = "owned"` (`timeout`, `--no-timeout`, `RECOMPKIT_TIMEOUT`) e
+  marcadores de conclusão (`done_paths` em `run_owned`): a árvore fica viva até
+  todos os marcadores existirem, mesmo que o filho direto já tenha saído com 0;
+  então é encerrada e o estágio é sucesso. Sem marcadores, o comportamento é
+  retornar quando o filho direto sai.
 - `discover` real no backend ps3recomp: `gen_imports.py` do SDK resolve
   imports/módulos via `elf_parser`; jobs vêm de `{work}/spujobs` (dump runtime).
 - Cola de erro: mensagem de falha inclui o final do log do estágio.
@@ -144,6 +161,10 @@ manual mas continua opcional quando não há job algum.
   idempotente e sem resetar checkout existente (`recompkit/sdk.py`).
 - Jobs SPURS descobertos no ELF pelos `CellSpursJobHeader` e extraídos por
   `extract-jobs` com sha256; dumps de runtime reconciliados.
+- Estágio `cap` do ps3recomp + `--no-timeout` no `stage`: captura de frames
+  pelo protocolo do runtime (marcadores `complete`), relatório de DRAW por
+  frame e conversão opcional de BMP para PNG; `{kit}` nos placeholders para
+  scripts de backend copiados importarem o harness do kit.
 
 ## Evolução natural
 

@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -215,6 +216,58 @@ outputs = []
         with self.assertRaises(StageError) as exc:
             run_stage(ctx, ctx.backend.stage("slow"), timeout=0.3, log=lambda _: None)
         self.assertIn("timed out", exc.exception.message)
+
+    def test_no_timeout_runs_past_stage_timeout(self):
+        backend_file = self.root / "backends" / "fake" / "backend.toml"
+        backend_file.write_text('''schema = 1
+
+[backend]
+name = "fake"
+version = "0.1.0"
+
+[[stages]]
+name = "slow-ok"
+cmd = ["python", "-c", "import time; time.sleep(0.6)"]
+inputs = ["{elf}"]
+outputs = []
+timeout = 0.2
+''', encoding="utf-8")
+        ctx = _ctx(self.root)
+        stage = ctx.backend.stage("slow-ok")
+        with self.assertRaises(StageError):
+            run_stage(ctx, stage, log=lambda _: None)
+        result = run_stage(ctx, stage, no_timeout=True, log=lambda _: None)
+        self.assertEqual(result["status"], "ran")
+
+    def test_timeout_and_no_timeout_are_mutually_exclusive(self):
+        with self.assertRaises(StageError) as exc:
+            self._run("lift", timeout=1, no_timeout=True)
+        self.assertIn("mutually exclusive", exc.exception.message)
+
+    def test_effective_timeout_is_exported_to_stage_env(self):
+        backend_file = self.root / "backends" / "fake" / "backend.toml"
+        backend_file.write_text('''schema = 1
+
+[backend]
+name = "fake"
+version = "0.1.0"
+
+[[stages]]
+name = "envdump"
+cmd = ["python", "-c", "import os,pathlib,sys; pathlib.Path(sys.argv[1]).write_text(os.environ.get('RECOMPKIT_TIMEOUT', 'none'))", "{work}/timeout.txt"]
+inputs = ["{elf}"]
+outputs = []
+''', encoding="utf-8")
+        ctx = _ctx(self.root)
+        stage = ctx.backend.stage("envdump")
+        saved = os.environ.pop("RECOMPKIT_TIMEOUT", None)
+        if saved is not None:
+            self.addCleanup(os.environ.__setitem__, "RECOMPKIT_TIMEOUT", saved)
+        target = ctx.work / "timeout.txt"
+        run_stage(ctx, stage, timeout=7.5, log=lambda _: None)
+        self.assertEqual(target.read_text(encoding="utf-8"), "7.5")
+        run_stage(ctx, stage, no_timeout=True, log=lambda _: None)
+        self.assertEqual(target.read_text(encoding="utf-8"), "none")
 
 
 if __name__ == "__main__":

@@ -63,6 +63,16 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("port.toml", err)
 
+    def test_no_timeout_flag_runs_interactively(self):
+        for name in ("lift", "build", "package"):
+            code, _, err = self.run_cli("stage", "demo", name)
+            self.assertEqual(code, 0, err)
+        code, _, err = self.run_cli("stage", "demo", "run", "--no-timeout")
+        self.assertEqual(code, 0, err)
+        with self.assertRaises(SystemExit) as exc:
+            self.run_cli("stage", "demo", "run", "--timeout", "1", "--no-timeout")
+        self.assertEqual(exc.exception.code, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

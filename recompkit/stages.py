@@ -240,6 +240,7 @@ def run_stage(
     dry_run: bool = False,
     force: bool = False,
     timeout: float | None = None,
+    no_timeout: bool = False,
     log: Log = print,
 ) -> dict[str, Any]:
     """Execute one stage. Never runs prerequisites."""
@@ -247,6 +248,9 @@ def run_stage(
     outputs = stage_outputs(ctx, stage)
     for output in outputs:
         ensure_contained(output, ctx.work, stage.name)
+    if no_timeout and timeout is not None:
+        raise StageError("timeout and no_timeout are mutually exclusive", stage.name,
+                         "pass one of them, not both")
 
     missing = [path for path in inputs if not path.exists()]
     if missing:
@@ -275,12 +279,19 @@ def run_stage(
             _print_command(command)
         return {"status": "dry-run", "stage": stage.name}
 
+    effective_timeout = None if no_timeout else (timeout if timeout is not None else stage.timeout)
     env = stage_env(ctx, stage)
+    if effective_timeout is not None:
+        # Export the effective limit so wrapper stages (e.g. a capture stage
+        # that must stop the game and convert frames) can reserve their own
+        # cleanup time before the harness enforces it.
+        env["RECOMPKIT_TIMEOUT"] = f"{effective_timeout:g}"
+    else:
+        env.pop("RECOMPKIT_TIMEOUT", None)
     ctx.work.mkdir(parents=True, exist_ok=True)
     log_path = ctx.work / "logs" / f"{stage.name}.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
 
-    effective_timeout = timeout if timeout is not None else stage.timeout
     started = time.monotonic()
     for command in commands:
         _print_command(command)

@@ -6,9 +6,11 @@ outputs. This catches drift between backend.toml commands and their outputs.
 """
 
 import hashlib
+import importlib.util
 import json
 import os
 import struct
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -138,7 +140,7 @@ class Ps3RecompBackendTests(unittest.TestCase):
     def test_backend_loads_with_expected_stages(self):
         names = [s.name for s in self.ctx.backend.stages]
         self.assertEqual(names, ["sdk", "discover", "lift-load", "lift", "hle-nids", "extract-spu",
-                                 "lift-spu", "extract-jobs", "lift-jobs", "build", "run"])
+                                 "lift-spu", "extract-jobs", "lift-jobs", "build", "run", "cap"])
         self.assertIsNotNone(self.ctx.backend.lock)
 
     def test_sdk_stage_depends_on_lock_and_patch(self):
@@ -182,6 +184,27 @@ class Ps3RecompBackendTests(unittest.TestCase):
         self.assertEqual(stage.timeout, 120.0)
         names = [step.stage.name for step in plan(self.ctx)]
         self.assertEqual(names[:2], ["sdk", "discover"])
+
+    def test_cap_stage_declares_owned_harness_and_budget(self):
+        stage = self.ctx.backend.stage("cap")
+        self.assertEqual(stage.harness, "owned")
+        self.assertEqual(stage.timeout, 140.0)
+        self.assertEqual(stage.outputs, ())
+        self.assertEqual(stage.inputs, ("{binary}", "{elf}"))
+        self.assertIn("cap_stage.py", " ".join(stage.cmd or ()))
+        self.assertIn("{kit}", stage.cmd or ())
+
+    def test_cap_stage_rejects_stale_capture_before_launch(self):
+        binary = self.ctx.work / "build" / "MyGameRecomp.exe"
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        binary.write_bytes(b"fake")
+        stale = self.ctx.work / "cap" / "frame_00" / "manifest.txt"
+        stale.parent.mkdir(parents=True, exist_ok=True)
+        stale.write_text("old capture\n", encoding="utf-8")
+        with self.assertRaises(StageError) as exc:
+            self._run("cap")
+        self.assertIn("capture manifests already exist", exc.exception.message)
+        self.assertEqual(stale.read_text(encoding="utf-8"), "old capture\n")
 
     def test_discover_resolves_real_imports_and_modules(self):
         doc = discover(self.ctx, log=lambda _: None)
@@ -355,6 +378,135 @@ class Ps3RecompJobDiscoveryTests(unittest.TestCase):
         self.assertLess(names.index("discover"), names.index("extract-jobs"))
         self.assertLess(names.index("extract-jobs"), names.index("lift-jobs"))
         self.assertLess(names.index("lift-spu"), names.index("lift-jobs"))
+
+
+class Ps3RecompCapStageTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        make_workspace(self.root, backend="ps3recomp", pin_sha=False)
+        _install_stubs(self.root)
+        self.kit_root = Path(__file__).resolve().parents[1]
+        backend = self.root / "backends" / "ps3recomp"
+        spec = importlib.util.spec_from_file_location("cap_stage_under_test", backend / "cap_stage.py")
+        self.assertIsNotNone(spec)
+        self.assertIsNotNone(spec.loader)
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+        self.binary = self.root / "fakegame.exe"
+        self.binary.write_bytes(b"fake")
+        self.elf = self.root / "game" / "BLES12345" / "EBOOT.elf"
+        self.work = self.root / "build" / "demo"
+        saved = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
+
+    def _main(self) -> int:
+        return self.mod.main(["cap_stage.py", str(self.binary), str(self.elf),
+                              str(self.work), str(self.root), str(self.kit_root)])
+
+    def test_capture_manifests_and_draw_counts(self):
+        cap = self.root / "cap"
+        manifests = self.mod.capture_manifests(cap, "42:3:2")
+        self.assertEqual([m.parent.name for m in manifests], ["frame_00", "frame_01", "frame_02"])
+        self.assertTrue(all(m.name == "manifest.txt" for m in manifests))
+        for bad in ("42:3", "42:0:1", "-1:1:1", "42:2:0", "a:b:c"):
+            with self.assertRaises(ValueError):
+                self.mod.parse_capture_frames(bad)
+        manifests[0].parent.mkdir(parents=True)
+        manifests[0].write_text(
+            "header DRAW\nop000 CLEAR\nop001 DRAW  rt=0\nop010 DRAW x\n", encoding="utf-8")
+        lines = self.mod.report_draws(manifests, log=lambda _: None)
+        self.assertEqual(lines, [
+            "frame_00: DRAW=2",
+            "frame_01: manifest missing",
+            "frame_02: manifest missing",
+        ])
+
+    def test_capture_window_reserves_conversion_grace(self):
+        self.assertEqual(self.mod.capture_window({"RECOMPKIT_TIMEOUT": "140"}), 130.0)
+        self.assertAlmostEqual(self.mod.capture_window({"RECOMPKIT_TIMEOUT": "60"}), 54.0)
+        self.assertEqual(self.mod.capture_window({"RUN_SECONDS": "7"}), 7.0)
+        self.assertEqual(self.mod.capture_window({}), 130.0)
+
+    def test_cap_stage_runs_with_capture_env_and_reports_draws(self):
+        cap_dir = self.root / "capture"
+        seen: dict[str, object] = {}
+
+        def fake_run_owned(command, *, cwd, env, log_path, timeout, done_paths):
+            seen.update(command=command, cwd=Path(cwd), env=dict(env), timeout=timeout,
+                        done=[Path(p) for p in done_paths], log_path=Path(log_path))
+            for index, manifest in enumerate(
+                    self.mod.capture_manifests(cap_dir, env["RSX_CAP"])):
+                manifest.parent.mkdir(parents=True, exist_ok=True)
+                manifest.write_text("h\n" + "op001 DRAW rt=0\n" * index, encoding="utf-8")
+                manifest.with_name("complete").write_text("", encoding="utf-8")
+            return 0
+
+        self.mod.run_owned = fake_run_owned
+        for key in ("CAP_TO_PNG", "CAP_DIR", "HDD0_DIR"):
+            os.environ.pop(key, None)
+        os.environ.update({"CAP_FRAMES": "42:2:3", "CAP_DIR": str(cap_dir),
+                           "RECOMPKIT_TIMEOUT": "140",
+                           "PS3_DEV_FLASH": "firmware/dev_flash"})
+        self.assertEqual(self._main(), 0)
+        self.assertEqual(seen["command"], [str(self.binary), str(self.elf)])
+        self.assertEqual(seen["cwd"], self.binary.parent)
+        env = seen["env"]
+        self.assertEqual(env["RSX_CAP"], "42:2:3")
+        self.assertEqual(Path(env["RSX_CAP_DIR"]), cap_dir.resolve())
+        self.assertEqual(Path(env["PS3_DEV_FLASH"]),
+                         (self.root / "firmware" / "dev_flash").resolve())
+        self.assertTrue(Path(env["PS3_HDD0_ROOT"]).is_dir())
+        self.assertEqual(seen["timeout"], 130.0)
+        self.assertEqual([p.parent.name for p in seen["done"]], ["frame_00", "frame_01"])
+        report = (cap_dir / "report.txt").read_text(encoding="utf-8")
+        self.assertIn("frame_00: DRAW=0", report)
+        self.assertIn("frame_01: DRAW=1", report)
+
+    def test_cap_stage_reports_when_window_expires(self):
+        cap_dir = self.root / "capture"
+        seen: dict[str, object] = {}
+
+        def fake_run_owned(command, **kwargs):
+            seen.update(kwargs)
+            manifest = self.mod.capture_manifests(cap_dir, kwargs["env"]["RSX_CAP"])[0]
+            manifest.parent.mkdir(parents=True, exist_ok=True)
+            manifest.write_text("op001 DRAW x\n", encoding="utf-8")
+            raise subprocess.TimeoutExpired(command, kwargs.get("timeout") or 0)
+
+        self.mod.run_owned = fake_run_owned
+        for key in ("CAP_TO_PNG", "CAP_DIR", "HDD0_DIR", "RECOMPKIT_TIMEOUT"):
+            os.environ.pop(key, None)
+        os.environ.update({"CAP_FRAMES": "42:1:1", "CAP_DIR": str(cap_dir),
+                           "RUN_SECONDS": "0.2"})
+        self.assertEqual(self._main(), 0)
+        self.assertEqual(seen["timeout"], 0.2)
+        report = (cap_dir / "report.txt").read_text(encoding="utf-8")
+        self.assertIn("frame_00: DRAW=1", report)
+
+    def test_cap_stage_rejects_stale_capture_without_launching(self):
+        cap_dir = self.root / "capture"
+        stale = cap_dir / "frame_00" / "manifest.txt"
+        stale.parent.mkdir(parents=True)
+        stale.write_text("old capture", encoding="utf-8")
+
+        def fail_run_owned(*args, **kwargs):
+            raise AssertionError("game must not start with stale captures")
+
+        self.mod.run_owned = fail_run_owned
+        os.environ.pop("CAP_TO_PNG", None)
+        os.environ.update({"CAP_FRAMES": "42:1:1", "CAP_DIR": str(cap_dir)})
+        self.assertEqual(self._main(), 1)
+        self.assertEqual(stale.read_text(encoding="utf-8"), "old capture")
+
+    def test_cap_stage_rejects_bad_frames_without_launching(self):
+        def fail_run_owned(*args, **kwargs):
+            raise AssertionError("game must not start with bad CAP_FRAMES")
+
+        self.mod.run_owned = fail_run_owned
+        os.environ.update({"CAP_FRAMES": "42:0:1"})
+        self.assertEqual(self._main(), 1)
 
 
 if __name__ == "__main__":

@@ -111,4 +111,14 @@ inputs = ["{binary}", "{elf}"]
 outputs = []
 harness = "owned"
 timeout = 120
-description = "Launch the port under the process-tree harness; never cached. --timeout overrides the default 120s."
+description = "Launch the port under the process-tree harness; never cached. --timeout N overrides the default 120s; --no-timeout runs until the port exits (interactive)."
+
+[[stages]]
+name = "cap"
+needs = ["build"]
+cmd = ["python", "{backend}/cap_stage.py", "{binary}", "{elf}", "{work}", "{root}", "{kit}"]
+inputs = ["{binary}", "{elf}"]
+outputs = []
+harness = "owned"
+timeout = 140
+description = "Run the port to capture RSX frames (CAP_FRAMES, default 1500:1:1) into CAP_DIR (default {work}/cap) until every frame is complete; reports DRAW counts and converts BMPs via tools/port_topng.ps1 when present. Never cached; timeout covers capture plus conversion grace."

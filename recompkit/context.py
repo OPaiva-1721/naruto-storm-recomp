@@ -15,6 +15,11 @@ from .manifest import Backend, Port
 
 _PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
+#: Root of the installed kit checkout (parent of the ``recompkit`` package).
+#: Backend scripts can add it to ``sys.path`` to import kit modules, whatever
+#: workspace root they were invoked from.
+KIT_ROOT = Path(__file__).resolve().parents[1]
+
 
 def substitute(template: str, variables: dict[str, str]) -> str:
     """Replace ``{name}`` tokens for known names; reject unknown identifiers."""
@@ -56,6 +61,7 @@ class Context:
             "work": self.work,
             "backend": self.backend_dir,
             "elf": self.elf,
+            "kit": KIT_ROOT,
         }
         result = {key: path.as_posix() for key, path in values.items()}
         result["stem"] = self.elf.stem
@@ -99,6 +105,7 @@ class Context:
             "title_id": self.port.game.title_id,
             "source": str(self.source) if self.source else None,
             "sdk": self.variables()["sdk"],
+            "kit": KIT_ROOT.as_posix(),
             "env": dict(self.port.env),
         }
         return data
