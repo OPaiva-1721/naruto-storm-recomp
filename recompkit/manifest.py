@@ -24,6 +24,7 @@ from .errors import ManifestError
 TITLE_ID_RE = re.compile(r"^[A-Z]{4}\d{5}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+SCENE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 SCENE_EXPECT = {"pass", "fail", "unknown", "blocked", "skip"}
 
 
@@ -41,6 +42,14 @@ class Scene:
     name: str
     expect: str
     notes: str | None
+    env: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Package:
+    include: tuple[str, ...] = ()
+    exclude: tuple[str, ...] = ()
+    min_free_bytes: int = 0
 
 
 @dataclass(frozen=True)
@@ -93,6 +102,7 @@ class Port:
     env: dict[str, str]
     scenes: tuple[Scene, ...]
     overrides: dict[str, dict[str, Any]] = field(default_factory=dict)
+    package: Package = field(default_factory=Package)
 
 
 def _read_toml(path: Path, what: str) -> dict[str, Any]:
@@ -189,13 +199,32 @@ def load_port(root: Path, name: str) -> Port:
         where = f"[[scenes]] #{index + 1}"
         table = _table(item, where)
         scene_name = _string(table.get("name"), f"{where}.name")
+        if not SCENE_NAME_RE.match(scene_name):
+            raise ManifestError(
+                f"{where}.name {scene_name!r} must match {SCENE_NAME_RE.pattern}",
+                "use letters, digits, '.', '_' or '-' (no path separators)",
+            )
         if scene_name in seen_scenes:
             raise ManifestError(f"duplicate scene {scene_name!r}")
         seen_scenes.add(scene_name)
         expect = table.get("expect", "unknown")
         if expect not in SCENE_EXPECT:
             raise ManifestError(f"{where}.expect must be one of {sorted(SCENE_EXPECT)}")
-        scenes.append(Scene(scene_name, expect, table.get("notes")))
+        scenes.append(Scene(scene_name, expect, table.get("notes"),
+                            _string_map(table.get("env"), f"{where}.env")))
+
+    package_doc = _table(doc.get("package", {}), "[package]")
+    unknown_package = set(package_doc) - {"include", "exclude", "min_free_bytes"}
+    if unknown_package:
+        raise ManifestError(f"[package] has unknown keys: {sorted(unknown_package)}")
+    min_free = package_doc.get("min_free_bytes", 0)
+    if isinstance(min_free, bool) or not isinstance(min_free, int) or min_free < 0:
+        raise ManifestError("[package].min_free_bytes must be a non-negative integer")
+    package = Package(
+        include=_string_list(package_doc.get("include"), "[package].include"),
+        exclude=_string_list(package_doc.get("exclude"), "[package].exclude"),
+        min_free_bytes=min_free,
+    )
 
     overrides: dict[str, dict[str, Any]] = {}
     for stage_name, value in _table(doc.get("overrides", {}), "[overrides]").items():
@@ -223,6 +252,7 @@ def load_port(root: Path, name: str) -> Port:
         env=_string_map(doc.get("env"), "[env]"),
         scenes=tuple(scenes),
         overrides=overrides,
+        package=package,
     )
 
 

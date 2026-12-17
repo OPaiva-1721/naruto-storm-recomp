@@ -79,12 +79,13 @@ def build_elf(
 
 
 def make_workspace(root: Path, *, game: str = "demo", elf_name: str = "EBOOT.elf",
-                   backend: str = "fake", pin_sha: bool = True) -> dict[str, Path]:
-    """Create a self-contained workspace with the fake backend and one port."""
+                   backend: str = "fake", pin_sha: bool = True,
+                   paths_extra: str = "") -> dict[str, Path]:
+    """Create a self-contained workspace with a backend copy and one port."""
     shutil.copytree(BACKENDS_SRC / "fake", root / "backends" / "fake",
                     ignore=shutil.ignore_patterns("__pycache__"))
-    if backend == "ps3recomp":
-        shutil.copytree(BACKENDS_SRC / "ps3recomp", root / "backends" / "ps3recomp",
+    if backend in ("ps3recomp", "cmake"):
+        shutil.copytree(BACKENDS_SRC / backend, root / "backends" / backend,
                         ignore=shutil.ignore_patterns("__pycache__"))
     elf = root / "game" / "BLES12345" / elf_name
     build_elf(elf)
@@ -108,6 +109,7 @@ name = "{backend}"
 [paths]
 elf = "game/BLES12345/{elf_name}"
 work = "build/{game}"
+{paths_extra}
 
 [[scenes]]
 name = "boot"

@@ -1,0 +1,38 @@
+# Native C/C++ source-port backend: CMake + Ninja + any compiler CMake finds.
+#
+# The port keeps its sources in a directory declared as `[paths].source` (and
+# `[paths].binary`, e.g. "{work}/build/game.exe"). Nothing here is specific to
+# PS3 emulation: lifters are optional, so this is also the template for a
+# hand-written source port. `cmake`, `ninja` and a C/C++ compiler must be on
+# PATH; on Windows the MSYS2 ucrt64 toolchain (C:/msys64/ucrt64/bin) works.
+schema = 1
+
+[backend]
+name = "cmake"
+version = "0.1.0"
+description = "Native C/C++ source port built with CMake and Ninja."
+
+[[stages]]
+name = "configure"
+cmd = ["cmake", "-S", "{source}", "-B", "{work}/build", "-G", "Ninja"]
+inputs = ["{source}"]
+outputs = ["{work}/build/CMakeCache.txt"]
+description = "Generate Ninja files from {source} into {work}/build. Requires [paths].source = \"<dir>\" in port.toml."
+
+[[stages]]
+name = "build"
+needs = ["configure"]
+cmd = ["cmake", "--build", "{work}/build"]
+inputs = ["{source}", "{work}/build/CMakeCache.txt"]
+outputs = ["{binary}"]
+description = "Build the configured port; {binary} must live inside {work}."
+
+[[stages]]
+name = "run"
+needs = ["build"]
+cmd = ["{binary}"]
+inputs = ["{binary}"]
+outputs = []
+harness = "owned"
+timeout = 60
+description = "Launch the port under the process-tree harness; never cached. The matrix exports RECOMPKIT_SCENE so the port can tell which scene to run."

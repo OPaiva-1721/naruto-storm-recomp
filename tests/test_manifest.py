@@ -25,7 +25,7 @@ class ManifestTests(unittest.TestCase):
                          ["discover", "lift", "build", "package", "run"])
 
     def test_discovers_real_backends(self):
-        for name in ("fake", "ps3recomp"):
+        for name in ("fake", "ps3recomp", "cmake"):
             backend = load_backend(Path(__file__).resolve().parents[1], name)
             self.assertEqual(backend.name, name)
             self.assertTrue(backend.stages)
@@ -87,6 +87,44 @@ class ManifestTests(unittest.TestCase):
             ctx.expand("{work}/{wrok}")
         self.assertIn("wrok", exc.exception.message)
         self.assertIn("{work}", exc.exception.action)
+
+    def test_loads_scene_env_and_package_settings(self):
+        port_file = self.root / "ports" / "demo" / "port.toml"
+        port_file.write_text(port_file.read_text(encoding="utf-8") + '''
+[scenes.env]
+CAP_FRAMES = "10:1:1"
+
+[package]
+include = ["controls.ini"]
+exclude = ["*.pdb"]
+min_free_bytes = 4096
+''', encoding="utf-8")
+        port = load_port(self.root, "demo")
+        self.assertEqual(port.scenes[1].name, "battle")
+        self.assertEqual(port.scenes[1].env, {"CAP_FRAMES": "10:1:1"})
+        self.assertEqual(port.scenes[0].env, {})
+        self.assertEqual(port.package.include, ("controls.ini",))
+        self.assertEqual(port.package.exclude, ("*.pdb",))
+        self.assertEqual(port.package.min_free_bytes, 4096)
+
+    def test_rejects_bad_scene_name_and_package_values(self):
+        port_file = self.root / "ports" / "demo" / "port.toml"
+        original = port_file.read_text(encoding="utf-8")
+        port_file.write_text(original.replace('name = "boot"', 'name = "../boot"'),
+                             encoding="utf-8")
+        with self.assertRaises(ManifestError) as ctx:
+            load_port(self.root, "demo")
+        self.assertIn("must match", ctx.exception.message)
+        for extra, needle in (
+            ('\n[package]\nmin_free_bytes = -1\n', "min_free_bytes"),
+            ('\n[package]\ninclude = "controls.ini"\n', "list of strings"),
+            ('\n[package]\nunknown = 1\n', "unknown keys"),
+            ('\n[scenes.env]\nCAP_FRAMES = 4\n', "must be a string"),
+        ):
+            port_file.write_text(original + extra, encoding="utf-8")
+            with self.assertRaises(ManifestError) as ctx:
+                load_port(self.root, "demo")
+            self.assertIn(needle, ctx.exception.message)
 
     def test_placeholders_expand(self):
         port = load_port(self.root, "demo")

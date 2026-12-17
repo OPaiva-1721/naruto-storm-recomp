@@ -444,7 +444,8 @@ class Ps3RecompCapStageTests(unittest.TestCase):
             return 0
 
         self.mod.run_owned = fake_run_owned
-        for key in ("CAP_TO_PNG", "CAP_DIR", "HDD0_DIR"):
+        for key in ("CAP_TO_PNG", "CAP_DIR", "HDD0_DIR", "RECOMPKIT_CAPTURE_DIR",
+                    "RECOMPKIT_SCENE"):
             os.environ.pop(key, None)
         os.environ.update({"CAP_FRAMES": "42:2:3", "CAP_DIR": str(cap_dir),
                            "RECOMPKIT_TIMEOUT": "140",
@@ -463,6 +464,12 @@ class Ps3RecompCapStageTests(unittest.TestCase):
         report = (cap_dir / "report.txt").read_text(encoding="utf-8")
         self.assertIn("frame_00: DRAW=0", report)
         self.assertIn("frame_01: DRAW=1", report)
+        summary = json.loads((cap_dir / "summary.json").read_text(encoding="utf-8"))
+        self.assertTrue(summary["ok"])
+        self.assertEqual(summary["expected"], 2)
+        self.assertEqual(summary["captured"], 2)
+        self.assertEqual(summary["draws"], [0, 1])
+        self.assertEqual(summary["format"], "recompkit-capture")
 
     def test_cap_stage_reports_when_window_expires(self):
         cap_dir = self.root / "capture"
@@ -476,7 +483,8 @@ class Ps3RecompCapStageTests(unittest.TestCase):
             raise subprocess.TimeoutExpired(command, kwargs.get("timeout") or 0)
 
         self.mod.run_owned = fake_run_owned
-        for key in ("CAP_TO_PNG", "CAP_DIR", "HDD0_DIR", "RECOMPKIT_TIMEOUT"):
+        for key in ("CAP_TO_PNG", "CAP_DIR", "HDD0_DIR", "RECOMPKIT_TIMEOUT",
+                    "RECOMPKIT_CAPTURE_DIR"):
             os.environ.pop(key, None)
         os.environ.update({"CAP_FRAMES": "42:1:1", "CAP_DIR": str(cap_dir),
                            "RUN_SECONDS": "0.2"})
@@ -484,6 +492,48 @@ class Ps3RecompCapStageTests(unittest.TestCase):
         self.assertEqual(seen["timeout"], 0.2)
         report = (cap_dir / "report.txt").read_text(encoding="utf-8")
         self.assertIn("frame_00: DRAW=1", report)
+        summary = json.loads((cap_dir / "summary.json").read_text(encoding="utf-8"))
+        self.assertFalse(summary["ok"])
+        self.assertEqual((summary["expected"], summary["captured"]), (1, 0))
+        self.assertEqual(summary["draws"], [1])
+
+    def test_cap_stage_uses_matrix_capture_dir_and_scene(self):
+        cap_dir = self.root / "matrix" / "run" / "boot" / "captures"
+        seen: dict[str, object] = {}
+
+        def fake_run_owned(command, **kwargs):
+            seen.update(kwargs)
+            for manifest in self.mod.capture_manifests(cap_dir, kwargs["env"]["RSX_CAP"]):
+                manifest.parent.mkdir(parents=True, exist_ok=True)
+                manifest.write_text("op001 DRAW x\n", encoding="utf-8")
+                manifest.with_name("complete").write_text("", encoding="utf-8")
+            return 0
+
+        self.mod.run_owned = fake_run_owned
+        for key in ("CAP_TO_PNG", "CAP_DIR", "HDD0_DIR", "RECOMPKIT_TIMEOUT"):
+            os.environ.pop(key, None)
+        os.environ.update({"CAP_FRAMES": "10:1:1", "RECOMPKIT_CAPTURE_DIR": str(cap_dir),
+                           "RECOMPKIT_SCENE": "boot"})
+        self.assertEqual(self._main(), 0)
+        self.assertEqual(Path(seen["env"]["RSX_CAP_DIR"]), cap_dir.resolve())
+        summary = json.loads((cap_dir / "summary.json").read_text(encoding="utf-8"))
+        self.assertEqual(summary["scene"], "boot")
+        self.assertTrue(summary["ok"])
+        self.assertEqual(summary["expected"], 1)
+
+    def test_build_summary_requires_complete_markers(self):
+        cap = self.root / "summary"
+        manifests = self.mod.capture_manifests(cap, "10:2:1")
+        manifests[0].parent.mkdir(parents=True)
+        manifests[0].write_text("op001 DRAW x\n", encoding="utf-8")
+        summary = self.mod.build_summary(manifests, "10:2:1", "boot")
+        self.assertEqual((summary["expected"], summary["captured"]), (2, 0))
+        self.assertFalse(summary["ok"])
+        self.assertEqual(summary["draws"], [1, None])
+        manifests[0].with_name("complete").write_text("", encoding="utf-8")
+        summary = self.mod.build_summary(manifests, "10:2:1", "boot")
+        self.assertEqual((summary["expected"], summary["captured"]), (2, 1))
+        self.assertFalse(summary["ok"])
 
     def test_cap_stage_rejects_stale_capture_without_launching(self):
         cap_dir = self.root / "capture"

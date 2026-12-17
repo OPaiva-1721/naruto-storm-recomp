@@ -15,7 +15,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from . import SCHEMA_VERSION, __version__
 from .context import Context
@@ -241,6 +241,7 @@ def run_stage(
     force: bool = False,
     timeout: float | None = None,
     no_timeout: bool = False,
+    env_overrides: Mapping[str, str] | None = None,
     log: Log = print,
 ) -> dict[str, Any]:
     """Execute one stage. Never runs prerequisites."""
@@ -281,6 +282,8 @@ def run_stage(
 
     effective_timeout = None if no_timeout else (timeout if timeout is not None else stage.timeout)
     env = stage_env(ctx, stage)
+    if env_overrides:
+        env.update(env_overrides)
     if effective_timeout is not None:
         # Export the effective limit so wrapper stages (e.g. a capture stage
         # that must stop the game and convert frames) can reserve their own

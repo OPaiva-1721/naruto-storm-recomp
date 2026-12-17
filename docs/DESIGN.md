@@ -1,6 +1,7 @@
 # Desenho — recompkit
 
-Status: v0.1 implementada. Este documento registra as decisões e o porquê.
+Status: v0.1 implementada, incluindo `package`, `matrix` e um segundo backend
+real (`cmake`). Este documento registra as decisões e o porquê.
 
 ## Problema
 
@@ -34,13 +35,15 @@ biblioteca-de-plugins por não exigir infra de extensão e não virar
 
 ## Manifestos: quatro arquivos, quatro donos
 
-- `ports/<game>/port.toml` — humano (identidade, caminhos, env, cenas, overrides).
+- `ports/<game>/port.toml` — humano (identidade, caminhos, env, cenas com
+  `[scenes.env]` opcional por cena, `[package]` do bundle, overrides).
 - `ports/<game>/port.discovered.toml` — gerado por `discover`, determinístico
   (sem timestamp), versionado e revisável em diff.
 - `backends/<name>/backend.toml` — toolchain.
-- `backends/<name>/lock.json` — pin upstream (`upstream`, `base` e, quando há
+- `backends/<name>/lock.json` — pin opcional (`upstream`, `base` e, quando há
   patch, `patch`, `sha256`, `expected_tree`); o hash entra na chave de cache,
-  então mudar o lock invalida todo cache.
+  então mudar o lock invalida todo cache. Backends sem lock (ex.: `cmake`) não
+  contribuem hash de lock.
 
 ## SDK fixado
 
@@ -78,6 +81,10 @@ pré-requisito de `discover`, `lift-load` e `extract-spu`. Por não declarar
   harness.
 - `run_stage` nunca roda pré-requisitos; `plan` mostra o grafo (`needs`) e o
   status de cada um.
+- Execuções da matriz passam `env_overrides` para `run_stage`: aplicados depois
+  do `stage_env` e antes da exportação de `RECOMPKIT_TIMEOUT`, sem participar
+  da chave de cache (a matriz só roda estágios sem outputs ou com work dir
+  próprio).
 
 ## Descoberta em duas camadas
 
@@ -141,11 +148,73 @@ confere o sha256 e grava em `{work}/spujobs`; arquivo existente divergente
 não é sobrescrito (erro explícito). `lift-jobs` deixa de depender de coleta
 manual mas continua opcional quando não há job algum.
 
+## Pacote de release (`package`)
+
+`package` gera o bundle que um instalador consome, sem saber instalar: o kit
+produz dados reproduzíveis; o Naruto Setup (ou script/GUI) é outro produto.
+
+- Saída em `{work}/package/<game>-<title_id>.zip` e diretório irmão
+  `<game>-<title_id>/` com `release.json`, `payload/...` e `SHA256SUMS`.
+- Determinístico: zero timestamps no `release.json`, entradas ordenadas, zip
+  com data fixa (`1980-01-01`), `create_system = 3`, permissão `0644`.
+- `release.json` (`format = "recompkit-release"`) deriva tudo do que já é fato:
+  identidade do port, backend e lock (sha256), executável, `min_free_bytes`,
+  payload (sha256/tamanho), `discovered` (sha256/contagem/módulos) e cenas
+  (`expect` × último resultado registrado).
+- Payload = binário de `[paths].binary` + `[package].include` (arquivos/globs
+  relativos à raiz preservam o caminho relativo; externos viram
+  `external/<nome>`). `[package].exclude` é fnmatch no caminho e no nome.
+- Erros explícitos: binário ausente, include que não casa nada, colisão de
+  caminho no arquivo, artefato proibido pela mesma lista de higiene do
+  `verify --publication` (`.elf`, `.iso`, `.pkg`, `.sfo`, `EBOOT.BIN`...).
+
+## Matriz de cenas (`matrix`)
+
+- Um estágio por cena: `--stage` explícito, senão `cap` se existir no backend,
+  senão `run`. Cada cena ganha um work dir novo e isolado
+  `{work}/matrix/<run-id>/<scene>/captures`; run-id é UTC ou `--run-id`, e um
+  id explícito não pode existir (nada de sobrescrever evidência antiga).
+- Contrato de ambiente: `RECOMPKIT_SCENE`, `RECOMPKIT_CAPTURE_DIR` e
+  `[scenes.env]` da cena, expandidos com `{scene}` e `{captures}`. O `cap` do
+  ps3recomp respeita `RECOMPKIT_CAPTURE_DIR` (precedência `CAP_DIR` →
+  `RECOMPKIT_CAPTURE_DIR` → `{work}/cap`).
+- Resultado: `summary.json` com `ok` booleano manda quando existe (o `cap` grava
+  `format = "recompkit-capture"`, `expected`, `captured`, `complete`, `draws`,
+  `frames`, `ok = captured == expected`, contando frames só com manifesto **e**
+  marcador `complete`). Sem resumo: `cap` passa com diretório de captura não
+  vazio; `run` passa com código 0. Erro = `fail`; `optional` pulado = `blocked`.
+- Veredito cruza `expect` × `result` (`match`, `regression`, `unexpected-pass`,
+  `mismatch`; `expect` desconhecido dá `info`). Falham as cenas com `fail` ou
+  veredito `regression`/`mismatch`; `matrix` sai com 1.
+- Sem `--no-record`, artefatos da captura entram em `evidence/<game>/<scene>.json`
+  via `record()`; `report.json` (`format = "recompkit-matrix"`) sempre é escrito.
+
+## Segundo backend: `cmake`
+
+Escolhido em vez do AnyPS3 (Linux-only, experimental, acoplado a GUI/library e
+não testável neste ambiente Windows). É o backend declarativo mínimo, sem
+`adapter.py` e sem lock:
+
+- `configure`: `cmake -S {source} -B {work}/build -G Ninja`, input `{source}`,
+  output `CMakeCache.txt`.
+- `build`: `cmake --build {work}/build`, inputs `{source}` + cache, output
+  `{binary}`.
+- `run`: `{binary}` sob `harness = "owned"`, timeout 60s, sem outputs.
+
+Requer `[paths].source` no `port.toml`, `{binary}` dentro de `{work}` e
+`cmake`/`ninja`/compilador C no `PATH`. O teste de integração
+(`tests/test_cmake_backend.py`) compila um port C real e pula se o toolchain
+faltar, então a suíte continua stdlib-only e independente de ferramentas
+externas; com o MSYS2 ucrt64 local ele exercita configure, build, cache,
+invalidação por mudança de fonte, run e matrix.
+
 ## Não-objetivos da v0.1
 
 - Descoberta de assets/formato de arquivos do jogo (é por-engine, poço sem fundo).
-- GUI e instalador empacotado (o kit é o motor; o Setup do Naruto é outro produto).
-- Suporte a lifter/runtime fora do ecossistema PS3/ELF.
+- GUI e instalador empacotado: o kit gera o bundle (`package`); o Setup do
+  Naruto é outro produto que consome `release.json`/`payload/`.
+- Lifters/runtimes fora do ecossistema PS3/ELF (o backend `cmake` é port nativo
+  em C/C++, sem lifting).
 
 ## Feito depois do desenho inicial
 
@@ -165,10 +234,18 @@ manual mas continua opcional quando não há job algum.
   pelo protocolo do runtime (marcadores `complete`), relatório de DRAW por
   frame e conversão opcional de BMP para PNG; `{kit}` nos placeholders para
   scripts de backend copiados importarem o harness do kit.
+- `package`: bundle de release determinístico (`release.json`, `payload/`,
+  `SHA256SUMS`, zip reproduzível) a partir do manifest, backend e evidência.
+- `matrix`: execução por cena com `RECOMPKIT_SCENE`/`RECOMPKIT_CAPTURE_DIR` +
+  `[scenes.env]`, `summary.json` para captura completa/incompleta, veredito
+  `expect × result`, evidência automática e `report.json`.
+- Segundo backend real `backends/cmake` (CMake + Ninja + C/C++), validado por
+  teste de integração com toolchain real.
 
 ## Evolução natural
 
-1. Validar o scanner de jobs contra um EBOOT real (Naruto tem 4 jobs).
-2. Segundo backend real para provar o contrato com um toolchain diferente.
-3. `package`: gerar o instalador a partir do manifest + backend.
-4. Matriz de cenas automatizada (smoke por cena com captura de frame).
+1. Validar o scanner de jobs e a captura contra um EBOOT/runtime reais do
+   Naruto (bloqueado: nenhum dump real disponível neste workspace).
+2. Consumir o bundle de release no instalador do Naruto (produto separado),
+   substituindo a leitura de `game.json`/`STATUS_PC.md`.
+3. Novos backends declarativos (outros toolchains/lifters) sem mudar o kit.

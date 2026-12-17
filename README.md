@@ -2,7 +2,8 @@
 
 Pipeline de port de recompilação **agnóstico de toolchain**: descobre o que um
 dump PS3 precisa, planeja e executa estágios com contrato e cache, verifica o
-que foi gerado e registra evidência do que roda.
+que foi gerado, roda a matriz de cenas com evidência e monta um pacote de
+release reproduzível.
 
 Nasceu do port do Naruto: Ultimate Ninja Storm, onde o mesmo perfil vivia
 espalhado em três arquivos (`game.json`, `port.ini`, `sdk.lock.json`) e os
@@ -10,7 +11,8 @@ comandos de lift/build estavam fixos no código. Aqui o **ps3recomp é só o
 primeiro backend** — o kit não importa nem conhece o SDK.
 
 ```
-KIT      pipeline: discover, plan, stage, verify, evidence     (não sabe de jogo)
+KIT      pipeline: discover, plan, stage, matrix, package,
+                  verify, evidence                             (não sabe de jogo)
 BACKEND  como liftar/compilar: backends/<name>/backend.toml    (não sabe de jogo)
 PORT     o que o jogo é: ports/<game>/port.toml                (não sabe de build)
 ```
@@ -35,7 +37,13 @@ python -m recompkit stage demo lift
 python -m recompkit stage demo build
 python -m recompkit stage demo run --timeout 60
 
-# 6. Verifique e registre evidência
+# 6. Rode todas as cenas declaradas (registra evidência de cada uma)
+python -m recompkit matrix demo
+
+# 7. Gere o pacote de release reproduzível
+python -m recompkit package demo
+
+# 8. Verifique e registre evidência
 python -m recompkit verify demo --publication
 python -m recompkit evidence demo boot --result pass --note "primeiro frame"
 python -m recompkit status demo
@@ -55,6 +63,8 @@ O perfil de referência do Naruto está em `ports/naruto-storm/port.toml`
 | `discover <game>` | inspeciona o ELF e escreve `port.discovered.toml` (determinístico, diffável) |
 | `plan <game>` | grafo de estágios em ordem topológica e status: `cached`, `pending`, `stale`, `missing-input`, `skipped`, `disabled` |
 | `stage <game> <stage>` | executa **um** estágio (`--dry-run`, `--force`, `--timeout`, `--no-timeout`) |
+| `matrix <game>` | roda as cenas declaradas (stage `cap` se o backend tiver, senão `run`), classifica `expect × result` e registra evidência (`--scene`, `--stage`, `--no-record`, `--run-id`) |
+| `package <game>` | monta o bundle de release determinístico em `build/<game>/package/` (diretório + `.zip` + `SHA256SUMS`) |
 | `verify <game>` | manifest × dump, integridade do cache, `--publication` varre o repo por artefatos de jogo |
 | `evidence <game> <scene>` | grava `evidence/<game>/<scene>.json` com resultado, ambiente e hashes |
 | `status <game>` | cenas declaradas × último resultado registrado |
@@ -68,6 +78,7 @@ recompkit/          pacote (manifest, elf, discover, plan, stages, verify, evide
 backends/
   fake/             backend sintético para testes
   ps3recomp/        adapter real (backend.toml + lock.json + adapter.py)
+  cmake/            segundo backend real: C/C++ nativo com CMake + Ninja
 ports/
   naruto-storm/     perfil de referência
 tests/              suíte sintética (nenhum dado de jogo)
@@ -78,10 +89,10 @@ Quatro arquivos, cada um com um dono:
 
 | Arquivo | Dono | Conteúdo |
 | --- | --- | --- |
-| `ports/<game>/port.toml` | pessoa | identidade, caminhos, cenas, overrides |
+| `ports/<game>/port.toml` | pessoa | identidade, caminhos, cenas (+ `[scenes.env]`), `[package]`, overrides |
 | `ports/<game>/port.discovered.toml` | `discover` | ELF, memória, NIDs, jobs, módulos |
 | `backends/<name>/backend.toml` | toolchain | estágios, comandos, inputs/outputs |
-| `backends/<name>/lock.json` | pin | commit upstream do SDK + patch (`patch`, `sha256`, `expected_tree`); muda → invalida cache |
+| `backends/<name>/lock.json` | pin (opcional) | pin upstream do SDK + patch (`patch`, `sha256`, `expected_tree`); muda → invalida cache |
 
 Reprodutibilidade = hash desses arquivos + hash do ELF. Nada de estado
 escondido fora de `build/`.
@@ -111,6 +122,89 @@ além do caminho de `build/<game>/logs/<stage>.log`.
 O cache é por hash de (kit, backend, lock, comando, env declarado, inputs).
 Mudou o ELF? `lift` vira `stale` e roda de novo; o resto continua `cached`.
 Estágio sem `outputs` (ex.: `run`) nunca é cacheado.
+
+Em `[scenes.env]` de cada cena, além desses placeholders, valem `{scene}` e
+`{captures}` (pasta de captura da cena na matriz).
+
+## Matriz de cenas (`matrix`)
+
+`recompkit matrix <game>` roda **um** estágio do backend por cena declarada em
+`[[scenes]]` — o de `--stage`, ou por padrão `cap` se o backend tiver, senão
+`run`. Cada cena roda num diretório novo
+`build/<game>/matrix/<run-id>/<cena>/captures` (`--run-id` explícito não pode
+existir; sem ele o id é UTC `YYYYMMDDTHHMMSSZ`, com sufixo `-2`, `-3`... em
+colisão). Antes do comando o kit exporta `RECOMPKIT_SCENE` e
+`RECOMPKIT_CAPTURE_DIR`, e aplica `[scenes.env]` da cena por cima:
+
+```toml
+[[scenes]]
+name = "boot"
+expect = "pass"
+
+[scenes.env]
+CAP_FRAMES = "1500:1:1"
+```
+
+Como o resultado é decidido:
+
+- Se o estágio gravou `<captures>/summary.json` com `ok` booleano, vale ele.
+  O `cap` do ps3recomp grava `schema`, `format = "recompkit-capture"`, `scene`,
+  `cap_frames`, `expected`, `captured`, `complete`, `draws`, `frames` e
+  `ok = captured == expected` (frames contam como capturados só com
+  `manifest.txt` **e** o marcador `complete`; captura incompleta não falha por
+  si só: sai com código 0 e `ok = false`, e a matriz marca `fail`).
+- Sem resumo: `cap` passa se a pasta de captura não está vazia; `run`/outros
+  passam se o comando terminou com código 0.
+- Erro do estágio = `fail`; estágio `optional` pulado = `blocked`.
+
+`expect` (da cena) × `result` (`pass`/`fail`/`blocked`) vira o veredito:
+
+| `expect` | `pass` | `fail` | `blocked` |
+| --- | --- | --- | --- |
+| `pass` | `match` | `regression` | `mismatch` |
+| `fail` | `unexpected-pass` | `match` | `mismatch` |
+| `blocked` | `mismatch` | `mismatch` | `match` |
+| `unknown` / `skip` | `info` | `info` | `info` |
+
+Uma cena é falha se o resultado é `fail` ou o veredito é
+`regression`/`mismatch`; havendo alguma, `matrix` sai com código 1. Sem
+`--no-record`, os arquivos da pasta de captura viram artefatos de
+`evidence/<game>/<scene>.json` (observação `matrix <run> (<stage>): ...`).
+Sempre grava `build/<game>/matrix/<run>/report.json` (`format =
+"recompkit-matrix"`): backend, stage, cenas com `expect`, `result`, `verdict`,
+`detail`, `captures`, `artifacts`, `summary`, `error`, `evidence`, e a lista
+`failed`.
+
+## Pacote de release (`package`)
+
+`recompkit package <game>` monta o bundle em
+`build/<game>/package/<game>-<title_id>.zip` e no diretório irmão
+`<game>-<title_id>/`. É determinístico: sem timestamps, entradas ordenadas,
+permissões e data fixas no zip — os mesmos inputs dão os mesmos bytes.
+
+- `release.json` (`format = "recompkit-release"`): identidade do jogo (`name`,
+  `title`, `title_id`, `version`, `elf_sha256`), backend (`name`, `version` e
+  `lock` com sha256 quando há lock), `executable`, `min_free_bytes`, `payload`
+  (caminho no arquivo, sha256, tamanho), `discovered` (sha256 do
+  `port.discovered.toml`, nº de jobs e módulos, se existir) e `scenes`
+  (`name`, `expect`, último `result` e `recorded_at` da evidência).
+- `payload/...`: o binário de `[paths].binary` mais o que `[package].include`
+  mandar. Caminhos relativos à raiz do workspace mantêm o caminho relativo;
+  arquivos fora da raiz vão para `external/<nome>`.
+- `SHA256SUMS`: sha256 de todos os arquivos do bundle.
+
+```toml
+[package]
+include = ["ports/demo/controls.ini", "licenses/**"]  # opcional; o binário sempre entra
+exclude = ["*.pdb", "*.log"]                           # fnmatch no caminho e no nome
+min_free_bytes = 12884901888                           # metadado para o instalador
+```
+
+Regras: `include` que não casa nada é erro; dois arquivos no mesmo caminho é
+erro; artefatos proibidos pela higiene de publicação (`.elf`, `.iso`, `.pkg`,
+`.sfo`, `EBOOT.BIN`...) são recusados; o binário precisa existir (rode `stage
+<game> build` antes). O kit entrega o bundle; o instalador (ex.: Naruto Setup)
+é outro produto que o consome.
 
 ## Adicionar um backend
 
@@ -149,12 +243,37 @@ ELFs sintéticos que incluem descritores de job; `tests/test_sdk.py` exercita
 clone/patch/verificação contra repositórios Git locais temporários; o harness
 e o `cap` são exercitados com scripts sintéticos. Sem dump, SDK real ou rede.
 
+O backend `cmake` é o segundo backend real e o menor exemplo possível, sem
+`adapter.py` nem `lock.json`: `configure` (`cmake -S {source} -B {work}/build
+-G Ninja`), `build` (`cmake --build {work}/build` → `{binary}`) e `run` (com
+`harness = "owned"` e timeout de 60s). Exige `[paths].source` no `port.toml`,
+`{binary}` dentro de `{work}`, e `cmake`, `ninja` e um compilador C/C++ no
+`PATH` (no Windows, `C:/msys64/ucrt64/bin` funciona). Serve para ports nativos
+em C/C++ e como modelo de backend puramente declarativo.
+`tests/test_cmake_backend.py` compila um port C mínimo com o toolchain real
+(configure → build → run → matrix) e é pulado se o toolchain não existir.
+
 ## Limites conhecidos (v0.1)
 
 - Descoberta estrutural é heurística: NIDs vêm de seções convencionais
   (`.rodata.sceNid` etc.); jobs e módulos vêm do estágio `discover` do backend.
 - Descoberta de assets/formato de arquivos do jogo é fora de escopo.
-- Sem GUI e sem instalador: este é o motor, não o produto empacotado.
+- Sem GUI e sem instalador: o kit gera o bundle de release (`package`); o
+  instalador (Naruto Setup ou outro) é um produto separado que consome
+  `release.json`/`payload/`.
+- `package` só inclui o binário e o que `[package].include` declarar; não
+  valida SFO nem gera atalhos, desinstalador ou checagem de espaço (o
+  `min_free_bytes` é só metadado). `scenes` reflete o último `evidence`
+  registrado; cena sem registro fica com `result = null`.
+- `matrix` roda as cenas em sequência, um estágio por cena, e não compila
+  nada: rode `configure`/`build` (ou `lift`/`build`) antes. Para `expect =
+  "unknown"` qualquer execução bem-sucedida é `info`; um port que ignora
+  `RECOMPKIT_SCENE` passa trivialmente.
+- O backend `cmake` não tem lifter nem adapter: compila fontes C/C++ já
+  escritas. O toolchain (`cmake`, `ninja`, compilador C/C++) precisa estar no
+  `PATH`.
+- O `cap` real e o scanner de jobs do ps3recomp seguem sem validação contra
+  um EBOOT/runtime reais: nenhum `EBOOT.*` está disponível neste workspace.
 - Estágios sem `harness = "owned"` usam timeout simples, que encerra só o
   processo direto. Use `owned` em qualquer estágio que possa gerar filhos.
 - O `cap` segue o protocolo de captura do runtime ps3recomp (`RSX_CAP` +
@@ -178,5 +297,7 @@ python -m unittest discover -s tests -v
 ```
 
 Tudo sintético: um ELF64 PPC64 big-endian é construído em memória, o backend
-`fake` gera saídas de mentira, e o backend `ps3recomp` roda contra stubs do
-SDK. Nenhum dump, firmware ou dado de jogo é necessário.
+`fake` gera saídas de mentira, o backend `ps3recomp` roda contra stubs do SDK
+e o backend `cmake` compila um port C mínimo com o toolchain real quando ele
+existe (senão o teste é pulado). Nenhum dump, firmware ou dado de jogo é
+necessário.

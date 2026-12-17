@@ -12,6 +12,8 @@ from .discover import discover, summarise
 from .errors import KitError
 from .evidence import format_status, record
 from .manifest import load_backend, load_port
+from .matrix import run_matrix
+from .package import package
 from .plan import format_plan, plan
 from .stages import run_stage
 from .verify import (audit_publication, format_findings, has_errors,
@@ -39,11 +41,23 @@ work = "build/{name}"
 # [env]
 # PS3_DEV_FLASH = "{{root}}/firmware/dev_flash"
 
-# Scenes you intend to prove, with the last result recorded by `recompkit evidence`.
+# Scenes you intend to prove, with the last result recorded by `recompkit evidence`
+# or `recompkit matrix`.
 [[scenes]]
 name = "boot"
 expect = "unknown"
 notes = "reaches the first interactive frame"
+
+# Per-scene environment for `recompkit matrix` (attached to the [[scenes]] above;
+# expanded with the usual placeholders plus {{scene}} and {{captures}}).
+# [scenes.env]
+# CAP_FRAMES = "1500:1:1"
+
+# Release bundle settings for `recompkit package`:
+# [package]
+# include = ["controls.ini"]   # extra files/globs; the binary is always included
+# exclude = ["*.pdb"]
+# min_free_bytes = 12884901888
 """
 
 
@@ -115,6 +129,19 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     return 1 if has_errors(findings) else 0
 
 
+def _cmd_package(args: argparse.Namespace) -> int:
+    ctx = _context(args)
+    package(ctx)
+    return 0
+
+
+def _cmd_matrix(args: argparse.Namespace) -> int:
+    ctx = _context(args)
+    result = run_matrix(ctx, stage=args.stage, scenes=args.scene,
+                        no_record=args.no_record, run_id=args.run_id)
+    return 1 if result["failed"] else 0
+
+
 def _cmd_evidence(args: argparse.Namespace) -> int:
     ctx = _context(args)
     target = record(ctx, args.scene, args.result, artifacts=args.artifact or (), note=args.note)
@@ -176,6 +203,17 @@ def build_parser() -> argparse.ArgumentParser:
     p = add("verify", "check manifest, cache and publication hygiene", _cmd_verify)
     p.add_argument("game")
     p.add_argument("--publication", action="store_true", help="also scan the tree for game artifacts")
+
+    p = add("package", "build the reproducible release bundle from manifest and build", _cmd_package)
+    p.add_argument("game")
+
+    p = add("matrix", "run declared scenes and record their evidence", _cmd_matrix)
+    p.add_argument("game")
+    p.add_argument("--scene", action="append", help="run only this scene (repeatable)")
+    p.add_argument("--stage", help="backend stage to run per scene (default: cap if present, else run)")
+    p.add_argument("--no-record", action="store_true",
+                   help="do not write evidence/<game>/<scene>.json")
+    p.add_argument("--run-id", help="stable id for the matrix run directory")
 
     p = add("evidence", "record a scene result as evidence", _cmd_evidence)
     p.add_argument("game")

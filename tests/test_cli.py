@@ -73,6 +73,32 @@ class CliTests(unittest.TestCase):
             self.run_cli("stage", "demo", "run", "--timeout", "1", "--no-timeout")
         self.assertEqual(exc.exception.code, 2)
 
+    def test_package_and_matrix_commands(self):
+        port_file = self.root / "ports" / "demo" / "port.toml"
+        port_file.write_text(port_file.read_text(encoding="utf-8").replace(
+            'work = "build/demo"',
+            'work = "build/demo"\nbinary = "{work}/out/game.exe"'), encoding="utf-8")
+        for name in ("lift", "build", "package"):
+            code, _, err = self.run_cli("stage", "demo", name)
+            self.assertEqual(code, 0, err)
+        code, out, err = self.run_cli("package", "demo")
+        self.assertEqual(code, 0, err)
+        self.assertIn("sha256", out)
+        self.assertTrue(
+            (self.root / "build" / "demo" / "package" / "demo-BLES12345.zip").is_file())
+        code, out, err = self.run_cli("matrix", "demo", "--run-id", "cli-run")
+        self.assertEqual(code, 0, err)
+        self.assertIn("boot", out)
+        self.assertIn("stage run", out)
+        self.assertIn("info", out)
+        evidence = self.root / "evidence" / "demo" / "boot.json"
+        self.assertTrue(evidence.is_file())
+        code, _, err = self.run_cli("matrix", "demo", "--scene", "boot", "--no-record",
+                                    "--run-id", "cli-run-2")
+        self.assertEqual(code, 0, err)
+        self.assertFalse(
+            (self.root / "build" / "demo" / "matrix" / "cli-run-2" / "battle").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

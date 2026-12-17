@@ -9,17 +9,22 @@ captured is still reported and converted, like the original port runner).
 
 The window is ``RECOMPKIT_TIMEOUT`` (exported by the kit for timed stages)
 minus a small conversion grace; without it the stage uses ``CAP_SECONDS`` /
-``RUN_SECONDS`` / 130 s.
+``RUN_SECONDS`` / 130 s. The capture directory defaults to ``CAP_DIR``, then
+``RECOMPKIT_CAPTURE_DIR`` (exported by ``recompkit matrix``), then
+``{work}/cap``.
 
 After the run it prints per-frame DRAW counts (also written to
-``<CAP_DIR>/report.txt``) and, on Windows, converts ``*.bmp`` captures with
-``CAP_TO_PNG`` or ``<root>/tools/port_topng.ps1`` when that script exists.
+``<CAP_DIR>/report.txt``), writes a machine-readable ``<CAP_DIR>/summary.json``
+for the scene matrix (``ok``, ``expected``, ``captured``, ``draws``) and, on
+Windows, converts ``*.bmp`` captures with ``CAP_TO_PNG`` or
+``<root>/tools/port_topng.ps1`` when that script exists.
 
 Usage: cap_stage.py <binary> <elf> <work> <root> <kit>
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -72,6 +77,34 @@ def report_draws(manifests: list[Path], log=print) -> list[str]:
         lines.append(line)
         log(line)
     return lines
+
+
+def build_summary(manifests: list[Path], frames_spec: str,
+                  scene: str | None = None) -> dict[str, object]:
+    """Machine-readable outcome for the scene matrix (all frames complete?)."""
+    frames = []
+    for manifest in manifests:
+        count = draw_count(manifest)
+        frames.append({
+            "dir": manifest.parent.name,
+            "manifest": count is not None,
+            "complete": manifest.with_name("complete").is_file(),
+            "draw": count,
+        })
+    expected = len(manifests)
+    captured = sum(1 for frame in frames if frame["manifest"] and frame["complete"])
+    return {
+        "schema": 1,
+        "format": "recompkit-capture",
+        "scene": scene,
+        "cap_frames": frames_spec,
+        "expected": expected,
+        "captured": captured,
+        "complete": expected > 0 and captured == expected,
+        "draws": [frame["draw"] for frame in frames],
+        "frames": frames,
+        "ok": expected > 0 and captured == expected,
+    }
 
 
 def _resolve_path(raw: str, root: Path) -> Path:
@@ -137,6 +170,8 @@ def main(argv: list[str]) -> int:
         return 1
 
     cap_dir = (_resolve_path(env["CAP_DIR"], root) if env.get("CAP_DIR")
+               else _resolve_path(env["RECOMPKIT_CAPTURE_DIR"], root)
+               if env.get("RECOMPKIT_CAPTURE_DIR")
                else (work / "cap").resolve())
     hdd_dir = (_resolve_path(env["HDD0_DIR"], root) if env.get("HDD0_DIR")
                else (work / "hdd0").resolve())
@@ -187,6 +222,12 @@ def main(argv: list[str]) -> int:
 
     lines = report_draws(manifests)
     (cap_dir / "report.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    summary = build_summary(manifests, frames_spec, env.get("RECOMPKIT_SCENE"))
+    (cap_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n",
+                                          encoding="utf-8")
+    if not summary["ok"]:
+        print(f"cap_stage: capture incomplete: {summary['captured']}/{summary['expected']} "
+              "frame(s) complete")
     return _convert(cap_dir, count, env, root)
 
 
