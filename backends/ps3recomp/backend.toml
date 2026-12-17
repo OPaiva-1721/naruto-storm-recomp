@@ -18,7 +18,15 @@ lock = "lock.json"
 # [stages] ----------------------------------------------------------------
 
 [[stages]]
+name = "sdk"
+hook = "sdk"
+inputs = ["{backend}/lock.json", "{backend}/sdk.patch"]
+outputs = []
+description = "Prepare the pinned SDK ({sdk}): clone, apply sdk.patch, verify sha256 and tree hash. Idempotent: an existing matching checkout is only verified."
+
+[[stages]]
 name = "discover"
+needs = ["sdk"]
 cmd = ["python", "{backend}/discover_stage.py", "{elf}", "{sdk}", "{work}"]
 inputs = ["{elf}"]
 outputs = ["{work}/discovered.json"]
@@ -26,6 +34,7 @@ description = "Resolve imports/modules via the SDK's gen_imports.py and list any
 
 [[stages]]
 name = "lift-load"
+needs = ["sdk"]
 cmd = ["python", "{sdk}/tools/ppu_loader.py", "{elf}", "-o", "{work}/out"]
 inputs = ["{elf}"]
 outputs = ["{work}/out/{stem}.functions.json", "{work}/out/{stem}.imports.json"]
@@ -53,6 +62,7 @@ description = "Generate the HLE NID -> handler table from the SDK modules."
 
 [[stages]]
 name = "extract-spu"
+needs = ["sdk"]
 cmd = ["python", "{sdk}/tools/extract_spu_images.py", "{elf}", "--output", "{work}/images"]
 inputs = ["{elf}"]
 outputs = ["{work}/images"]

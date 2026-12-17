@@ -1,8 +1,9 @@
 """Python hooks for the ps3recomp backend.
 
-Only the two stages that cannot be expressed as one static command live here:
-``lift-spu`` (may expand to one or two commands) and ``build`` (needs the
-Visual Studio environment on Windows).
+Only the stages that cannot be expressed as one static command live here:
+``sdk`` (prepare/verify the pinned checkout), ``lift-spu`` (may expand to one
+or two commands) and ``build`` (needs the Visual Studio environment on
+Windows).
 """
 
 from __future__ import annotations
@@ -16,6 +17,19 @@ DEFAULT_VCVARS = (
     "C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/"
     "VC/Auxiliary/Build/vcvars64.bat"
 )
+
+
+def sdk(ctx: dict[str, Any]) -> list[str]:
+    """Prepare/verify ``{sdk}`` from the backend lock (idempotent)."""
+    kit_root = Path(__file__).resolve().parents[2]
+    bootstrap = (
+        "import sys; "
+        f"sys.path.insert(0, {str(kit_root)!r}); "
+        "from recompkit.sdk import main; "
+        "raise SystemExit(main(sys.argv[1:]))"
+    )
+    lock = Path(ctx["backend"]) / "lock.json"
+    return [sys.executable, "-c", bootstrap, "--apply", str(lock), str(ctx["sdk"])]
 
 
 def lift_spu(ctx: dict[str, Any]) -> list[list[str]]:

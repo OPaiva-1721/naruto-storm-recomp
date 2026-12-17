@@ -81,7 +81,7 @@ Quatro arquivos, cada um com um dono:
 | `ports/<game>/port.toml` | pessoa | identidade, caminhos, cenas, overrides |
 | `ports/<game>/port.discovered.toml` | `discover` | ELF, memória, NIDs, jobs, módulos |
 | `backends/<name>/backend.toml` | toolchain | estágios, comandos, inputs/outputs |
-| `backends/<name>/lock.json` | pin | commit upstream do SDK; muda → invalida cache |
+| `backends/<name>/lock.json` | pin | commit upstream do SDK + patch (`patch`, `sha256`, `expected_tree`); muda → invalida cache |
 
 Reprodutibilidade = hash desses arquivos + hash do ELF. Nada de estado
 escondido fora de `build/`.
@@ -114,14 +114,21 @@ Crie `backends/<nome>/backend.toml` com `[[stages]]` (`name`, `cmd` **ou**
 (sequência de comandos, `vcvars` no Windows), crie `adapter.py` ao lado com
 uma função por `hook`. Nada no kit muda.
 
-O backend `ps3recomp` é o exemplo completo: 9 estágios (`discover`, `lift-load`,
-`lift`, `hle-nids`, `extract-spu`, `lift-spu`, `lift-jobs`, `build`, `run`), um
-`lock.json`, dois hooks e um `discover_stage.py`. O `discover` roda o
-`gen_imports.py` do próprio SDK (imports/módulos reais via `elf_parser`, não
-varredura de strings) e lista jobs SPURS já coletados em `{work}/spujobs`. O
-`run` usa `harness = "owned"` com timeout padrão de 120s.
-`tests/test_ps3recomp_backend.py` exercita o adapter contra stubs do SDK, sem
-dump nem SDK real.
+O backend `ps3recomp` é o exemplo completo: 10 estágios (`sdk`, `discover`,
+`lift-load`, `lift`, `hle-nids`, `extract-spu`, `lift-spu`, `lift-jobs`,
+`build`, `run`), um `lock.json`, três hooks (`sdk`, `lift_spu`, `build`) e um
+`discover_stage.py`. O `sdk` prepara `{sdk}` a partir do lock (clone
+`--no-checkout`, checkout do commit base, `sdk.patch` conferido por SHA-256,
+`git add -A` + `write-tree` comparado a `expected_tree`; clone em staging e só
+promove no fim; checkout existente é verificado e nunca resetado). O mesmo
+preparo pode ser chamado direto:
+`python -m recompkit.sdk --apply backends/ps3recomp/lock.json <destino>`.
+O `discover` roda o `gen_imports.py` do próprio SDK (imports/módulos reais via
+`elf_parser`, não varredura de strings) e lista jobs SPURS já coletados em
+`{work}/spujobs`. O `run` usa `harness = "owned"` com timeout padrão de 120s.
+`tests/test_ps3recomp_backend.py` exercita o adapter contra stubs do SDK;
+`tests/test_sdk.py` exercita clone/patch/verificação contra repositórios Git
+locais temporários. Sem dump, SDK real ou rede.
 
 ## Limites conhecidos (v0.1)
 
@@ -134,6 +141,9 @@ dump nem SDK real.
 - `discover` do ps3recomp depende de `gen_imports.py` do SDK; descoberta de
   jobs a partir do ELF (offsets fixos) ainda não existe — só a lista de jobs
   coletados em runtime.
+- O estágio `sdk` exige `git` no `PATH`. `sdk.patch` é aplicado só em clone
+  novo; se `{sdk}` já existir e não bater com o lock, o kit para e pede um
+  destino novo em vez de resetar/apagar.
 - `verify --publication` é uma varredura de higiene, não um scanner de segredos.
 
 ## Testes

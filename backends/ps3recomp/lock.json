@@ -1,6 +1,8 @@
 {
   "upstream": "https://github.com/sp00nznet/ps3recomp",
   "base": "39a36296511c445707adabcd312f0b740cfbd694",
+  "patch": "sdk.patch",
+  "sha256": "b22e057505364c35dcd0e8f4967852c534c148610f17bebe3d8f8c0d8a08f18d",
   "expected_tree": "81f9a17ef2e139348f6159dff32b3182ccaa54f9",
-  "note": "Pinned upstream commit for this adapter. Ports may pin their own SDK tree and patch on top of this base; changing this file invalidates every cached stage."
+  "note": "Pinned SDK: upstream commit plus sdk.patch. The sdk stage verifies the patch sha256, applies it on a detached checkout and compares git write-tree to expected_tree. Changing this file (or the patch) invalidates every cached stage."
 }

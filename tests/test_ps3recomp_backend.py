@@ -80,16 +80,40 @@ class Ps3RecompBackendTests(unittest.TestCase):
 
     def test_backend_loads_with_expected_stages(self):
         names = [s.name for s in self.ctx.backend.stages]
-        self.assertEqual(names, ["discover", "lift-load", "lift", "hle-nids", "extract-spu",
+        self.assertEqual(names, ["sdk", "discover", "lift-load", "lift", "hle-nids", "extract-spu",
                                  "lift-spu", "lift-jobs", "build", "run"])
         self.assertIsNotNone(self.ctx.backend.lock)
+
+    def test_sdk_stage_depends_on_lock_and_patch(self):
+        stage = self.ctx.backend.stage("sdk")
+        self.assertEqual(stage.hook, "sdk")
+        self.assertEqual(stage.outputs, ())
+        self.assertIn("{backend}/lock.json", stage.inputs)
+        self.assertIn("{backend}/sdk.patch", stage.inputs)
+        commands = resolve_commands(self.ctx, stage)
+        self.assertEqual(len(commands), 1)
+        self.assertIn("--apply", commands[0])
+        self.assertTrue(commands[0][-2].endswith("lock.json"))
+
+    def test_real_lock_pins_patch_and_tree(self):
+        import hashlib
+
+        from recompkit.sdk import load_lock
+
+        lock_path = self.root / "backends" / "ps3recomp" / "lock.json"
+        lock = load_lock(lock_path)
+        self.assertEqual(lock.upstream, "https://github.com/sp00nznet/ps3recomp")
+        self.assertIsNotNone(lock.patch)
+        self.assertTrue(lock.patch.is_file())
+        self.assertEqual(hashlib.sha256(lock.patch.read_bytes()).hexdigest(), lock.sha256)
+        self.assertEqual(lock.expected_tree, "81f9a17ef2e139348f6159dff32b3182ccaa54f9")
 
     def test_run_stage_declares_owned_harness_and_timeout(self):
         stage = self.ctx.backend.stage("run")
         self.assertEqual(stage.harness, "owned")
         self.assertEqual(stage.timeout, 120.0)
         names = [step.stage.name for step in plan(self.ctx)]
-        self.assertEqual(names[0], "discover")
+        self.assertEqual(names[:2], ["sdk", "discover"])
 
     def test_discover_resolves_real_imports_and_modules(self):
         doc = discover(self.ctx, log=lambda _: None)

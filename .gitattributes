@@ -1,2 +1,4 @@
 * text=auto eol=lf
 *.cmd text eol=crlf
+# Pinned patches are verified byte-for-byte by sha256: store them verbatim.
+*.patch -text

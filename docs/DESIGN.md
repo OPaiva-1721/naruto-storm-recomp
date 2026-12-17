@@ -38,8 +38,31 @@ biblioteca-de-plugins por não exigir infra de extensão e não virar
 - `ports/<game>/port.discovered.toml` — gerado por `discover`, determinístico
   (sem timestamp), versionado e revisável em diff.
 - `backends/<name>/backend.toml` — toolchain.
-- `backends/<name>/lock.json` — pin upstream; o hash entra na chave de cache,
+- `backends/<name>/lock.json` — pin upstream (`upstream`, `base` e, quando há
+  patch, `patch`, `sha256`, `expected_tree`); o hash entra na chave de cache,
   então mudar o lock invalida todo cache.
+
+## SDK fixado
+
+O preparo do SDK segue a disciplina do instalador do Naruto, agora no kit
+(`recompkit/sdk.py`, também chamável por `python -m recompkit.sdk --apply`):
+
+1. `load_lock` valida o lock; com `patch`, exige `sha256` e `expected_tree`
+   e resolve o caminho do patch relativo ao próprio lock.
+2. O SHA-256 do patch é conferido **antes** de qualquer clone.
+3. O clone é `--no-checkout` num diretório de staging, com
+   `core.autocrlf = false`; checkout `--detach` no commit base; `git apply
+   --check`, `git apply`, `git add -A`, `write-tree` comparado a
+   `expected_tree`. Só então o staging é renomeado para o destino.
+4. Destino existente é verificado (`write-tree` = `expected_tree` e
+   `git diff --quiet`), nunca resetado ou apagado; divergência = erro com
+   ação explícita.
+
+O lock do backend ps3recomp aponta para `sdk.patch` (o mesmo patch do port
+do Naruto, 473 KB) sobre o commit `39a3629` com árvore
+`81f9a17e…`; o estágio `sdk` do `backend.toml` roda o hook homônimo e é
+pré-requisito de `discover`, `lift-load` e `extract-spu`. Por não declarar
+`outputs`, ele nunca é cacheado — reexecuta e apenas verifica o checkout.
 
 ## Contrato de estágio
 
@@ -98,12 +121,13 @@ pasta de jobs no momento.
 - `discover` real no backend ps3recomp: `gen_imports.py` do SDK resolve
   imports/módulos via `elf_parser`; jobs vêm de `{work}/spujobs` (dump runtime).
 - Cola de erro: mensagem de falha inclui o final do log do estágio.
+- Preparo do SDK pelo lock: clone + `sdk.patch` + `expected_tree`, em staging,
+  idempotente e sem resetar checkout existente (`recompkit/sdk.py`).
 
 ## Evolução natural
 
 1. Descoberta de jobs SPURS a partir do ELF (tabela de descritores) em vez de
    só listar o que foi coletado em runtime.
-2. Extração/aplicação de `sdk.patch` como parte do lock do backend.
-3. Segundo backend real para provar o contrato com um toolchain diferente.
-4. `package`: gerar o instalador a partir do manifest + backend.
-5. Matriz de cenas automatizada (smoke por cena com captura de frame).
+2. Segundo backend real para provar o contrato com um toolchain diferente.
+3. `package`: gerar o instalador a partir do manifest + backend.
+4. Matriz de cenas automatizada (smoke por cena com captura de frame).
