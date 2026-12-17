@@ -109,6 +109,25 @@ launcher → jogo que o `tools/port.py` do Naruto tratava à mão.
 O `discover` do kit nunca é servido do cache: descoberta reflete o dump e a
 pasta de jobs no momento.
 
+## Jobs SPURS direto do ELF
+
+O backend ps3recomp não precisa de `game.json` com offsets fixos nem espera
+obrigatoriamente um dump de runtime. `elf_jobs.py` varre os PT_LOAD do ELF por
+`CellSpursJobHeader` (48 B, big-endian, layout lido pelo
+`runtime/spu/spurs_job.c` do SDK) e só aceita candidatos cujos campos passam
+limites de sanidade do runtime: `eaBinary` (bits baixos = flags) cai em
+segmento file-backed, `sizeBinary`/`sizeDmaList`/`useInOutBuffer`/
+`sizeStack`/`sizeScratch`/`sizeCacheDmaList`/`jobType` coerentes, footprint
+total <= 234 KB. Para cada um grava nome (`spujob_<FNV1a64>_<size>.bin`),
+`offset`, `size`, `sha256` e `ea`.
+
+O `discover` reconcilia os candidatos com `{work}/spujobs` (match por sha256
+marca `dumped = true`; dump sem candidato no ELF continua `source =
+"runtime-dump"`). O estágio `extract-jobs` fatia o ELF nos offsets achados,
+confere o sha256 e grava em `{work}/spujobs`; arquivo existente divergente
+não é sobrescrito (erro explícito). `lift-jobs` deixa de depender de coleta
+manual mas continua opcional quando não há job algum.
+
 ## Não-objetivos da v0.1
 
 - Descoberta de assets/formato de arquivos do jogo (é por-engine, poço sem fundo).
@@ -123,11 +142,12 @@ pasta de jobs no momento.
 - Cola de erro: mensagem de falha inclui o final do log do estágio.
 - Preparo do SDK pelo lock: clone + `sdk.patch` + `expected_tree`, em staging,
   idempotente e sem resetar checkout existente (`recompkit/sdk.py`).
+- Jobs SPURS descobertos no ELF pelos `CellSpursJobHeader` e extraídos por
+  `extract-jobs` com sha256; dumps de runtime reconciliados.
 
 ## Evolução natural
 
-1. Descoberta de jobs SPURS a partir do ELF (tabela de descritores) em vez de
-   só listar o que foi coletado em runtime.
+1. Validar o scanner de jobs contra um EBOOT real (Naruto tem 4 jobs).
 2. Segundo backend real para provar o contrato com um toolchain diferente.
 3. `package`: gerar o instalador a partir do manifest + backend.
 4. Matriz de cenas automatizada (smoke por cena com captura de frame).

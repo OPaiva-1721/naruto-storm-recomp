@@ -114,21 +114,29 @@ Crie `backends/<nome>/backend.toml` com `[[stages]]` (`name`, `cmd` **ou**
 (sequência de comandos, `vcvars` no Windows), crie `adapter.py` ao lado com
 uma função por `hook`. Nada no kit muda.
 
-O backend `ps3recomp` é o exemplo completo: 10 estágios (`sdk`, `discover`,
-`lift-load`, `lift`, `hle-nids`, `extract-spu`, `lift-spu`, `lift-jobs`,
-`build`, `run`), um `lock.json`, três hooks (`sdk`, `lift_spu`, `build`) e um
-`discover_stage.py`. O `sdk` prepara `{sdk}` a partir do lock (clone
-`--no-checkout`, checkout do commit base, `sdk.patch` conferido por SHA-256,
-`git add -A` + `write-tree` comparado a `expected_tree`; clone em staging e só
-promove no fim; checkout existente é verificado e nunca resetado). O mesmo
-preparo pode ser chamado direto:
+O backend `ps3recomp` é o exemplo completo: 11 estágios (`sdk`, `discover`,
+`lift-load`, `lift`, `hle-nids`, `extract-spu`, `lift-spu`, `extract-jobs`,
+`lift-jobs`, `build`, `run`), um `lock.json`, três hooks (`sdk`, `lift_spu`,
+`build`) e dois scripts de estágio (`discover_stage.py`,
+`extract_jobs_stage.py`, mais o scanner `elf_jobs.py`). O `sdk` prepara `{sdk}`
+a partir do lock (clone `--no-checkout`, checkout do commit base, `sdk.patch`
+conferido por SHA-256, `git add -A` + `write-tree` comparado a
+`expected_tree`; clone em staging e só promove no fim; checkout existente é
+verificado e nunca resetado). O mesmo preparo pode ser chamado direto:
 `python -m recompkit.sdk --apply backends/ps3recomp/lock.json <destino>`.
 O `discover` roda o `gen_imports.py` do próprio SDK (imports/módulos reais via
-`elf_parser`, não varredura de strings) e lista jobs SPURS já coletados em
-`{work}/spujobs`. O `run` usa `harness = "owned"` com timeout padrão de 120s.
-`tests/test_ps3recomp_backend.py` exercita o adapter contra stubs do SDK;
-`tests/test_sdk.py` exercita clone/patch/verificação contra repositórios Git
-locais temporários. Sem dump, SDK real ou rede.
+`elf_parser`, não varredura de strings) e procura jobs SPURS **no próprio ELF**:
+acha os `CellSpursJobHeader` e registra offset, tamanho, sha256 e EA do binário
+de cada descritor plausível, reconciliando com dumps já presentes em
+`{work}/spujobs` (match por sha256 vira `dumped = true`; dump que não está no
+ELF continua `source = "runtime-dump"`). O `extract-jobs` materializa esses
+binários em `{work}/spujobs` conferindo o sha256 (nunca sobrescreve arquivo
+existente divergente) e destrava o `lift-jobs`. O `run` usa
+`harness = "owned"` com timeout padrão de 120s.
+`tests/test_ps3recomp_backend.py` exercita o adapter contra stubs do SDK, com
+ELFs sintéticos que incluem descritores de job; `tests/test_sdk.py` exercita
+clone/patch/verificação contra repositórios Git locais temporários. Sem dump,
+SDK real ou rede.
 
 ## Limites conhecidos (v0.1)
 
@@ -138,9 +146,11 @@ locais temporários. Sem dump, SDK real ou rede.
 - Sem GUI e sem instalador: este é o motor, não o produto empacotado.
 - Estágios sem `harness = "owned"` usam timeout simples, que encerra só o
   processo direto. Use `owned` em qualquer estágio que possa gerar filhos.
-- `discover` do ps3recomp depende de `gen_imports.py` do SDK; descoberta de
-  jobs a partir do ELF (offsets fixos) ainda não existe — só a lista de jobs
-  coletados em runtime.
+- `discover` do ps3recomp depende de `gen_imports.py` do SDK. Jobs achados no
+  ELF vêm de um scanner de `CellSpursJobHeader` (campos e limites do runtime);
+  é estrutural, não prova que o jogo executa o job. Dumps de runtime continuam
+  aceitos e são reconciliados por sha256. A validação do scanner é sintética
+  (nenhum EBOOT real nos testes).
 - O estágio `sdk` exige `git` no `PATH`. `sdk.patch` é aplicado só em clone
   novo; se `{sdk}` já existir e não bater com o lock, o kit para e pede um
   destino novo em vez de resetar/apagar.

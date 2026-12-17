@@ -7,8 +7,9 @@ and turns its output into the neutral ``discovered.json`` the kit merges:
 * ``imports``: distinct NID words + library names (real import resolution,
   not a string scan);
 * ``modules``: the same library names, sorted;
-* ``jobs``: SPURS job binaries already collected at runtime in
-  ``{work}/spujobs`` (the runtime writes them with ``SPU_DUMP_MISS=<dir>``).
+* ``jobs``: SPURS job binaries found in the ELF through their
+  ``CellSpursJobHeader`` descriptors (offset + size + sha256), reconciled with
+  any binaries already collected at runtime in ``{work}/spujobs``.
 
 Usage: discover_stage.py <elf> <sdk> <work>
 """
@@ -20,6 +21,8 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+
+from elf_jobs import scan_jobs
 
 
 def main(argv: list[str]) -> int:
@@ -64,17 +67,36 @@ def main(argv: list[str]) -> int:
     modules = sorted({str(item["lib"]) for item in entries if "lib" in item})
     named = sum(1 for item in entries if "name" in item)
 
-    jobs = []
+    try:
+        elf_jobs = scan_jobs(elf.read_bytes())
+    except (OSError, ValueError) as exc:
+        print(f"discover_stage: ELF job scan failed: {exc}", file=sys.stderr)
+        return 1
+    elf_shas = {str(item["sha256"]) for item in elf_jobs}
+
+    dumped: dict[str, str] = {}
     jobs_dir = work / "spujobs"
     if jobs_dir.is_dir():
         for job in sorted(jobs_dir.glob("spujob_*.bin")):
             raw = job.read_bytes()
-            jobs.append({
-                "name": job.name,
-                "size": len(raw),
-                "sha256": hashlib.sha256(raw).hexdigest(),
-                "source": "runtime-dump",
-            })
+            dumped.setdefault(hashlib.sha256(raw).hexdigest(), job.name)
+
+    jobs: list[dict[str, object]] = []
+    for item in elf_jobs:
+        entry = dict(item)
+        if entry["sha256"] in dumped:
+            entry["dumped"] = True
+        jobs.append(entry)
+    for sha, name in sorted(dumped.items()):
+        if sha in elf_shas:
+            continue
+        raw = (jobs_dir / name).read_bytes()
+        jobs.append({
+            "name": name,
+            "size": len(raw),
+            "sha256": sha,
+            "source": "runtime-dump",
+        })
 
     findings = {
         "imports": {
@@ -88,8 +110,10 @@ def main(argv: list[str]) -> int:
     }
     (work / "discovered.json").write_text(
         json.dumps(findings, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    from_elf = sum(1 for job in jobs if job.get("source") == "elf")
     print(f"discover: {len(modules)} modules, {len(nids)} NIDs "
-          f"({named}/{len(entries)} named), {len(jobs)} dumped jobs")
+          f"({named}/{len(entries)} named), {len(jobs)} jobs "
+          f"({from_elf} from ELF, {len(jobs) - from_elf} dump-only)")
     return 0
 
 

@@ -30,7 +30,7 @@ needs = ["sdk"]
 cmd = ["python", "{backend}/discover_stage.py", "{elf}", "{sdk}", "{work}"]
 inputs = ["{elf}"]
 outputs = ["{work}/discovered.json"]
-description = "Resolve imports/modules via the SDK's gen_imports.py and list any runtime-dumped SPURS jobs."
+description = "Resolve imports/modules via the SDK's gen_imports.py; find SPURS jobs in the ELF and reconcile them with runtime dumps."
 
 [[stages]]
 name = "lift-load"
@@ -77,14 +77,23 @@ outputs = ["{work}/spu/spu_workloads.c"]
 description = "Lift SPU images and register them on the runtime."
 
 [[stages]]
+name = "extract-jobs"
+needs = ["discover"]
+cmd = ["python", "{backend}/extract_jobs_stage.py", "{elf}",
+       "{work}/discovered.json", "{work}/spujobs"]
+inputs = ["{elf}", "{work}/discovered.json"]
+outputs = []
+description = "Extract SPURS job binaries found in the ELF (via their descriptors) into {work}/spujobs, verifying sha256. Never cached; existing files are only verified."
+
+[[stages]]
 name = "lift-jobs"
-needs = ["lift-spu"]
+needs = ["lift-spu", "extract-jobs"]
 optional = true
 cmd = ["python", "{root}/tools/lift_spurs_jobs.py", "--jobs", "{work}/spujobs",
        "--out", "{work}/spu", "--prefix", "{prefix}", "--sdk", "{sdk}"]
 inputs = ["{work}/spujobs"]
 outputs = ["{work}/spu/spujobs_{prefix}.c"]
-description = "Lift dumped SPURS jobs; skipped when {work}/spujobs has not been collected."
+description = "Lift collected SPURS jobs (runtime dumps or ELF discovery); skipped when {work}/spujobs has no jobs."
 
 [[stages]]
 name = "build"

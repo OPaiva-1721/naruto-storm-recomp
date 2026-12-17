@@ -5,7 +5,10 @@ receive the exact arguments the adapter passes and produce the declared
 outputs. This catches drift between backend.toml commands and their outputs.
 """
 
+import hashlib
+import json
 import os
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -61,16 +64,70 @@ STUBS = {
 }
 
 
+def _install_stubs(root: Path) -> None:
+    tools = root / "external" / "ps3recomp" / "tools"
+    tools.mkdir(parents=True)
+    for name, source in STUBS.items():
+        (tools / name).write_text(source, encoding="utf-8")
+
+
+_PAYLOAD_BASE = 0x100000
+_SEGMENT_OFFSET = 0x1000
+_DESC_OFFSET = 0x40
+_BINARY_OFFSET = 0x400
+
+
+def _write_job_elf(path: Path, blobs: list[bytes]) -> list[dict[str, object]]:
+    """ELF64 BE with one PT_LOAD holding CellSpursJobHeader descriptors."""
+    payload = bytearray(_BINARY_OFFSET + sum(len(blob) for blob in blobs))
+    expected = []
+    cursor = _BINARY_OFFSET
+    for index, blob in enumerate(blobs):
+        assert len(blob) % 16 == 0
+        header = bytearray(0x30)
+        struct.pack_into(">Q", header, 0x00, (_PAYLOAD_BASE + cursor) | 1)
+        struct.pack_into(">H", header, 0x08, len(blob) >> 4)
+        struct.pack_into(">H", header, 0x0A, 0)
+        struct.pack_into(">I", header, 0x10, 0)
+        struct.pack_into(">I", header, 0x14, 0)
+        struct.pack_into(">I", header, 0x18, 0)
+        struct.pack_into(">H", header, 0x1C, 512)
+        struct.pack_into(">H", header, 0x1E, 0)
+        struct.pack_into(">I", header, 0x24, 0)
+        header[0x2C] = 0
+        start = _DESC_OFFSET + index * 0x40
+        payload[start:start + 0x30] = header
+        payload[cursor:cursor + len(blob)] = blob
+        expected.append({
+            "offset": _SEGMENT_OFFSET + cursor,
+            "size": len(blob),
+            "sha256": hashlib.sha256(blob).hexdigest(),
+            "ea": f"0x{_PAYLOAD_BASE + cursor:08x}",
+        })
+        cursor += len(blob)
+
+    data = bytearray(_SEGMENT_OFFSET + len(payload))
+    ident = b"\x7fELF" + bytes([2, 2, 1, 0]) + b"\x00" * 8
+    data[:64] = ident + struct.pack(
+        ">HHIQQQIHHHHHH", 2, 21, 1, _PAYLOAD_BASE, 64, 0, 0, 64, 56, 1, 64, 0, 0,
+    )
+    data[64:120] = struct.pack(
+        ">IIQQQQQQ", 1, 5, _SEGMENT_OFFSET, _PAYLOAD_BASE, _PAYLOAD_BASE,
+        len(payload), len(payload), 0x1000,
+    )
+    data[_SEGMENT_OFFSET:_SEGMENT_OFFSET + len(payload)] = payload
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(bytes(data))
+    return expected
+
+
 class Ps3RecompBackendTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         make_workspace(self.root, backend="ps3recomp")
-        tools = self.root / "external" / "ps3recomp" / "tools"
-        tools.mkdir(parents=True)
-        for name, source in STUBS.items():
-            (tools / name).write_text(source, encoding="utf-8")
+        _install_stubs(self.root)
         port = load_port(self.root, "demo")
         self.ctx = make_context(self.root, port, load_backend(self.root, port.backend_name))
 
@@ -81,7 +138,7 @@ class Ps3RecompBackendTests(unittest.TestCase):
     def test_backend_loads_with_expected_stages(self):
         names = [s.name for s in self.ctx.backend.stages]
         self.assertEqual(names, ["sdk", "discover", "lift-load", "lift", "hle-nids", "extract-spu",
-                                 "lift-spu", "lift-jobs", "build", "run"])
+                                 "lift-spu", "extract-jobs", "lift-jobs", "build", "run"])
         self.assertIsNotNone(self.ctx.backend.lock)
 
     def test_sdk_stage_depends_on_lock_and_patch(self):
@@ -107,6 +164,17 @@ class Ps3RecompBackendTests(unittest.TestCase):
         self.assertTrue(lock.patch.is_file())
         self.assertEqual(hashlib.sha256(lock.patch.read_bytes()).hexdigest(), lock.sha256)
         self.assertEqual(lock.expected_tree, "81f9a17ef2e139348f6159dff32b3182ccaa54f9")
+
+    def test_discover_finds_no_jobs_in_default_elf(self):
+        self.assertEqual(discover(self.ctx, log=lambda _: None)["jobs"], [])
+
+    def test_extract_jobs_without_candidates_leaves_spujobs_absent(self):
+        discover(self.ctx, log=lambda _: None)
+        result = self._run("extract-jobs")
+        self.assertEqual(result["status"], "ran")
+        self.assertFalse((self.ctx.work / "spujobs").exists())
+        steps = {step.stage.name: step for step in plan(self.ctx)}
+        self.assertEqual(steps["lift-jobs"].status, "skipped")
 
     def test_run_stage_declares_owned_harness_and_timeout(self):
         stage = self.ctx.backend.stage("run")
@@ -182,6 +250,111 @@ class Ps3RecompBackendTests(unittest.TestCase):
         else:
             self.assertEqual(len(commands), 3)
             self.assertEqual(commands[0][:3], ["cmake", "-S", commands[0][2]])
+
+
+class Ps3RecompJobDiscoveryTests(unittest.TestCase):
+    BLOBS = [
+        b"JOB-ONE!" + bytes(range(56)),
+        b"JOB-TWO!" + bytes(range(24)),
+    ]
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        make_workspace(self.root, backend="ps3recomp", pin_sha=False)
+        _install_stubs(self.root)
+        self.elf = self.root / "game" / "BLES12345" / "EBOOT.elf"
+        self.expected = _write_job_elf(self.elf, self.BLOBS)
+        port = load_port(self.root, "demo")
+        self.ctx = make_context(self.root, port, load_backend(self.root, port.backend_name))
+
+    def _discover(self):
+        return discover(self.ctx, log=lambda _: None)
+
+    def _run(self, name):
+        return run_stage(self.ctx, self.ctx.backend.stage(name), log=lambda _: None)
+
+    def test_descriptor_scan_returns_offsets_and_hashes(self):
+        doc = self._discover()
+        jobs = doc["jobs"]
+        self.assertEqual(len(jobs), len(self.expected))
+        for job, expected, blob in zip(jobs, self.expected, self.BLOBS):
+            self.assertEqual(job["offset"], expected["offset"])
+            self.assertEqual(job["size"], len(blob))
+            self.assertEqual(job["sha256"], expected["sha256"])
+            self.assertEqual(job["ea"], expected["ea"])
+            self.assertEqual(job["source"], "elf")
+            self.assertNotIn("dumped", job)
+            self.assertRegex(job["name"], r"^spujob_[0-9A-F]{16}_%d\.bin$" % len(blob))
+        text = (self.root / "ports" / "demo" / "port.discovered.toml").read_text(encoding="utf-8")
+        self.assertIn("offset =", text)
+        self.assertIn("source = \"elf\"", text)
+
+    def test_discover_reconciles_runtime_dumps(self):
+        jobs_dir = self.ctx.work / "spujobs"
+        jobs_dir.mkdir(parents=True)
+        (jobs_dir / "spujob_0000000000000000_64.bin").write_bytes(self.BLOBS[0])
+        doc = self._discover()
+        self.assertEqual(len(doc["jobs"]), 2)
+        matched = [job for job in doc["jobs"] if job["sha256"] == self.expected[0]["sha256"]]
+        self.assertEqual(len(matched), 1)
+        self.assertTrue(matched[0]["dumped"])
+        self.assertEqual(matched[0]["source"], "elf")
+
+        (jobs_dir / "spujob_DEADBEEF_4.bin").write_bytes(b"\x01\x02\x03\x04")
+        doc = self._discover()
+        self.assertEqual(len(doc["jobs"]), 3)
+        dump = doc["jobs"][-1]
+        self.assertEqual(dump["name"], "spujob_DEADBEEF_4.bin")
+        self.assertEqual(dump["source"], "runtime-dump")
+        self.assertNotIn("offset", dump)
+
+    def test_extract_jobs_writes_verified_files_and_is_idempotent(self):
+        doc = self._discover()
+        self.assertEqual(self._run("extract-jobs")["status"], "ran")
+        for job, blob in zip(doc["jobs"], self.BLOBS):
+            target = self.ctx.work / "spujobs" / job["name"]
+            self.assertEqual(target.read_bytes(), blob)
+        self.assertEqual(self._run("extract-jobs")["status"], "ran")
+        for job, blob in zip(doc["jobs"], self.BLOBS):
+            self.assertEqual((self.ctx.work / "spujobs" / job["name"]).read_bytes(), blob)
+            self.assertFalse((self.ctx.work / "spujobs" / (job["name"] + ".tmp")).exists())
+
+    def test_extract_jobs_rejects_existing_mismatched_file(self):
+        doc = self._discover()
+        name = doc["jobs"][0]["name"]
+        jobs_dir = self.ctx.work / "spujobs"
+        jobs_dir.mkdir(parents=True)
+        (jobs_dir / name).write_bytes(b"not the job")
+        with self.assertRaises(StageError) as exc:
+            self._run("extract-jobs")
+        self.assertIn("does not match", exc.exception.message)
+        self.assertEqual((jobs_dir / name).read_bytes(), b"not the job")
+
+    def test_extract_jobs_rejects_elf_tamper_after_discovery(self):
+        doc = self._discover()
+        raw = bytearray(self.elf.read_bytes())
+        offset = doc["jobs"][0]["offset"]
+        raw[offset] ^= 0xFF
+        self.elf.write_bytes(bytes(raw))
+        with self.assertRaises(StageError) as exc:
+            self._run("extract-jobs")
+        self.assertIn("hashed", exc.exception.message)
+        self.assertFalse((self.ctx.work / "spujobs").exists())
+
+    def test_implausible_descriptor_is_ignored(self):
+        raw = bytearray(self.elf.read_bytes())
+        struct.pack_into(">I", raw, 0x1000 + 0x40 + 0x10, 2)  # useInOutBuffer = 2
+        struct.pack_into(">I", raw, 0x1000 + 0x80 + 0x10, 2)
+        self.elf.write_bytes(bytes(raw))
+        self.assertEqual(self._discover()["jobs"], [])
+
+    def test_plan_orders_extract_jobs_before_lift_jobs(self):
+        names = [step.stage.name for step in plan(self.ctx)]
+        self.assertLess(names.index("discover"), names.index("extract-jobs"))
+        self.assertLess(names.index("extract-jobs"), names.index("lift-jobs"))
+        self.assertLess(names.index("lift-spu"), names.index("lift-jobs"))
 
 
 if __name__ == "__main__":
