@@ -18,6 +18,13 @@ lock = "lock.json"
 # [stages] ----------------------------------------------------------------
 
 [[stages]]
+name = "discover"
+cmd = ["python", "{backend}/discover_stage.py", "{elf}", "{sdk}", "{work}"]
+inputs = ["{elf}"]
+outputs = ["{work}/discovered.json"]
+description = "Resolve imports/modules via the SDK's gen_imports.py and list any runtime-dumped SPURS jobs."
+
+[[stages]]
 name = "lift-load"
 cmd = ["python", "{sdk}/tools/ppu_loader.py", "{elf}", "-o", "{work}/out"]
 inputs = ["{elf}"]
@@ -83,4 +90,6 @@ needs = ["build"]
 cmd = ["{binary}", "{elf}"]
 inputs = ["{binary}", "{elf}"]
 outputs = []
-description = "Launch the port. No declared outputs, so it is never cached."
+harness = "owned"
+timeout = 120
+description = "Launch the port under the process-tree harness; never cached. --timeout overrides the default 120s."

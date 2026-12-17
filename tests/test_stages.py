@@ -167,6 +167,36 @@ outputs = ["{root}/escaped.txt"]
         self._run("lift")
         self.assertEqual(self._run("lift", force=True)["status"], "ran")
 
+    def test_owned_harness_stage_runs_and_times_out(self):
+        backend_file = self.root / "backends" / "fake" / "backend.toml"
+        backend_file.write_text('''schema = 1
+
+[backend]
+name = "fake"
+version = "0.1.0"
+
+[[stages]]
+name = "ok"
+cmd = ["python", "-c", "print('owned')"]
+inputs = ["{elf}"]
+outputs = []
+harness = "owned"
+timeout = 20
+
+[[stages]]
+name = "slow"
+cmd = ["python", "-c", "import time; time.sleep(10)"]
+inputs = ["{elf}"]
+outputs = []
+harness = "owned"
+timeout = 0.5
+''', encoding="utf-8")
+        ctx = _ctx(self.root)
+        self.assertEqual(run_stage(ctx, ctx.backend.stage("ok"), log=lambda _: None)["status"], "ran")
+        with self.assertRaises(StageError) as exc:
+            run_stage(ctx, ctx.backend.stage("slow"), log=lambda _: None)
+        self.assertIn("timed out after 0.5s", exc.exception.message)
+
     def test_timeout(self):
         backend_file = self.root / "backends" / "fake" / "backend.toml"
         backend_file.write_text('''schema = 1

@@ -21,6 +21,7 @@ from . import SCHEMA_VERSION, __version__
 from .context import Context
 from .errors import ContainmentError, ContractError, ManifestError, StageError
 from .manifest import Stage
+from .process import run_owned
 
 Log = Callable[[str], None]
 
@@ -215,6 +216,15 @@ def resolve_commands(ctx: Context, stage: Stage) -> list[list[str]]:
 # Running
 # ---------------------------------------------------------------------------
 
+def _log_tail(log_path: Path, lines: int = 3) -> str:
+    try:
+        text = log_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    tail = [line.strip() for line in text.splitlines() if line.strip()][-lines:]
+    return " | ".join(tail)
+
+
 def _print_command(command: list[str], prefix: str = "  $ ") -> None:
     if os.name == "nt":
         text = subprocess.list2cmdline(command)
@@ -270,21 +280,27 @@ def run_stage(
     log_path = ctx.work / "logs" / f"{stage.name}.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
 
+    effective_timeout = timeout if timeout is not None else stage.timeout
     started = time.monotonic()
     for command in commands:
         _print_command(command)
         try:
-            with log_path.open("ab") as log_file:
-                log_file.write(("\n$ " + subprocess.list2cmdline(command) + "\n").encode("utf-8"))
-                log_file.flush()
-                completed = subprocess.run(
-                    command,
-                    cwd=str(ctx.root),
-                    env=env,
-                    stdout=log_file,
-                    stderr=subprocess.STDOUT,
-                    timeout=timeout,
-                )
+            if stage.harness == "owned":
+                code = run_owned(command, cwd=ctx.root, env=env, log_path=log_path,
+                                 timeout=effective_timeout)
+            else:
+                with log_path.open("ab") as log_file:
+                    log_file.write(("\n$ " + subprocess.list2cmdline(command) + "\n").encode("utf-8"))
+                    log_file.flush()
+                    completed = subprocess.run(
+                        command,
+                        cwd=str(ctx.root),
+                        env=env,
+                        stdout=log_file,
+                        stderr=subprocess.STDOUT,
+                        timeout=effective_timeout,
+                    )
+                code = completed.returncode
         except FileNotFoundError:
             raise StageError(
                 f"command not found: {command[0]}",
@@ -293,13 +309,17 @@ def run_stage(
             ) from None
         except subprocess.TimeoutExpired:
             raise StageError(
-                f"timed out after {timeout:g}s; see {log_path}",
+                f"timed out after {effective_timeout:g}s; see {log_path}",
                 stage.name,
                 "raise --timeout or inspect the log",
             ) from None
-        if completed.returncode != 0:
+        if code != 0:
+            tail = _log_tail(log_path)
+            detail = f"command exited with code {code}"
+            if tail:
+                detail += f": {tail}"
             raise StageError(
-                f"command exited with code {completed.returncode}; see {log_path}",
+                f"{detail} (log: {log_path})",
                 stage.name,
                 "inspect the log for the first real error",
             )

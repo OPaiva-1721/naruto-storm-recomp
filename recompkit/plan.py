@@ -55,6 +55,7 @@ def _effective_stage(ctx: Context, stage: Stage) -> Stage:
         name=stage.name, cmd=stage.cmd, hook=stage.hook, inputs=stage.inputs,
         outputs=stage.outputs, env=merged, optional=stage.optional,
         needs=stage.needs, description=stage.description,
+        harness=stage.harness, timeout=stage.timeout,
     )
 
 
@@ -100,7 +101,8 @@ def format_plan(ctx: Context, steps: list[Step]) -> str:
         label = stage.name.ljust(width)
         kind = "hook:" + (stage.hook or "") if stage.hook else "cmd"
         optional = " optional" if stage.optional else ""
-        lines.append(f"  {label}  {step.status:<13}  {step.detail}  [{kind}{optional}]")
+        owned = " owned" if stage.harness == "owned" else ""
+        lines.append(f"  {label}  {step.status:<13}  {step.detail}  [{kind}{optional}{owned}]")
         for path in step.outputs:
             lines.append(f"  {' ' * width}    -> {path}")
     return "\n".join(lines)

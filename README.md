@@ -94,6 +94,14 @@ Um estágio é **um comando** (ou um hook em `adapter.py`) com:
 - `outputs` — precisam existir depois, e só podem ficar dentro de `build/<game>`.
 - `env` — variáveis expandidas com `{root}`, `{work}`, `{port}`, `{backend}`, `{elf}`, `{stem}`, `{game}`, `{prefix}`, `{title_id}`, `{sdk}`, `{binary}`, `{source}`.
 - `needs` — ordena o grafo; `plan` detecta ciclo e dependência inexistente.
+- `harness = "owned"` — executa sob o harness de árvore de processos (Job Object
+  no Windows, grupo de sessão no POSIX): no timeout o jogo e todos os
+  descendentes são encerrados juntos. Só processos que o próprio harness
+  iniciou são tocados.
+- `timeout` — limite em segundos do estágio (sobrescrito por `--timeout`).
+
+Falha de comando inclui o final do log na mensagem (`error: ...: linha | linha`),
+além do caminho de `build/<game>/logs/<stage>.log`.
 
 O cache é por hash de (kit, backend, lock, comando, env declarado, inputs).
 Mudou o ELF? `lift` vira `stale` e roda de novo; o resto continua `cached`.
@@ -106,10 +114,14 @@ Crie `backends/<nome>/backend.toml` com `[[stages]]` (`name`, `cmd` **ou**
 (sequência de comandos, `vcvars` no Windows), crie `adapter.py` ao lado com
 uma função por `hook`. Nada no kit muda.
 
-O backend `ps3recomp` é o exemplo completo: 8 estágios (`lift-load`, `lift`,
-`hle-nids`, `extract-spu`, `lift-spu`, `lift-jobs`, `build`, `run`), um
-`lock.json` e dois hooks. `tests/test_ps3recomp_backend.py` exercita o adapter
-contra stubs do SDK, sem dump nem SDK real.
+O backend `ps3recomp` é o exemplo completo: 9 estágios (`discover`, `lift-load`,
+`lift`, `hle-nids`, `extract-spu`, `lift-spu`, `lift-jobs`, `build`, `run`), um
+`lock.json`, dois hooks e um `discover_stage.py`. O `discover` roda o
+`gen_imports.py` do próprio SDK (imports/módulos reais via `elf_parser`, não
+varredura de strings) e lista jobs SPURS já coletados em `{work}/spujobs`. O
+`run` usa `harness = "owned"` com timeout padrão de 120s.
+`tests/test_ps3recomp_backend.py` exercita o adapter contra stubs do SDK, sem
+dump nem SDK real.
 
 ## Limites conhecidos (v0.1)
 
@@ -117,8 +129,11 @@ contra stubs do SDK, sem dump nem SDK real.
   (`.rodata.sceNid` etc.); jobs e módulos vêm do estágio `discover` do backend.
 - Descoberta de assets/formato de arquivos do jogo é fora de escopo.
 - Sem GUI e sem instalador: este é o motor, não o produto empacotado.
-- Timeout encerra o processo direto; árvores de processo (launcher → jogo)
-  ainda precisam do tratamento dedicado que o `tools/port.py` do Naruto tem.
+- Estágios sem `harness = "owned"` usam timeout simples, que encerra só o
+  processo direto. Use `owned` em qualquer estágio que possa gerar filhos.
+- `discover` do ps3recomp depende de `gen_imports.py` do SDK; descoberta de
+  jobs a partir do ELF (offsets fixos) ainda não existe — só a lista de jobs
+  coletados em runtime.
 - `verify --publication` é uma varredura de higiene, não um scanner de segredos.
 
 ## Testes

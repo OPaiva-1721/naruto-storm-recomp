@@ -75,19 +75,35 @@ declaradas no `port.toml` com o último registro.
   `.rap`, `.elf`, `EBOOT.BIN`...), arquivos > 32 MiB fora de `build/`, `game/`,
   `evidence/`; `game/` é a pasta não versionada do dump.
 
+## Harness de execução (`harness = "owned"`)
+
+Estágio marcado com `harness = "owned"` roda via `recompkit/process.py`: no
+Windows o filho nasce suspenso (`CREATE_SUSPENDED`), é atribuído a um Job
+Object e só então retomado; no timeout o Job Object inteiro é encerrado. No
+POSIX o filho ganha sessão própria e o grupo é sinalizado. Resolve o problema
+launcher → jogo que o `tools/port.py` do Naruto tratava à mão.
+
+O `discover` do kit nunca é servido do cache: descoberta reflete o dump e a
+pasta de jobs no momento.
+
 ## Não-objetivos da v0.1
 
 - Descoberta de assets/formato de arquivos do jogo (é por-engine, poço sem fundo).
 - GUI e instalador empacotado (o kit é o motor; o Setup do Naruto é outro produto).
-- Execução com árvore de processos própria (job objects) — fica para um
-  estágio `run` dedicado.
 - Suporte a lifter/runtime fora do ecossistema PS3/ELF.
+
+## Feito depois do desenho inicial
+
+- `harness = "owned"` + `timeout` de estágio (árvore de processos).
+- `discover` real no backend ps3recomp: `gen_imports.py` do SDK resolve
+  imports/módulos via `elf_parser`; jobs vêm de `{work}/spujobs` (dump runtime).
+- Cola de erro: mensagem de falha inclui o final do log do estágio.
 
 ## Evolução natural
 
-1. `run` com captura de árvore de processos e timeout confiável no Windows.
-2. Backend `ps3recomp` com `discover` real (jobs a partir do loader, não tabela
-   fixa) e extração de `sdk.patch` no lock.
+1. Descoberta de jobs SPURS a partir do ELF (tabela de descritores) em vez de
+   só listar o que foi coletado em runtime.
+2. Extração/aplicação de `sdk.patch` como parte do lock do backend.
 3. Segundo backend real para provar o contrato com um toolchain diferente.
 4. `package`: gerar o instalador a partir do manifest + backend.
 5. Matriz de cenas automatizada (smoke por cena com captura de frame).

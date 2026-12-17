@@ -65,6 +65,20 @@ class ManifestTests(unittest.TestCase):
             load_backend(self.root, "fake")
         self.assertIn("ghost", ctx.exception.message)
 
+    def test_rejects_bad_harness_and_timeout(self):
+        backend_file = self.root / "backends" / "fake" / "backend.toml"
+        original = backend_file.read_text(encoding="utf-8")
+        backend_file.write_text(original + '\n[[stages]]\nname = "bad"\ncmd = ["x"]\nharness = "magic"\n',
+                                encoding="utf-8")
+        with self.assertRaises(ManifestError) as ctx:
+            load_backend(self.root, "fake")
+        self.assertIn("harness", ctx.exception.message)
+        backend_file.write_text(original + '\n[[stages]]\nname = "bad"\ncmd = ["x"]\ntimeout = -1\n',
+                                encoding="utf-8")
+        with self.assertRaises(ManifestError) as ctx:
+            load_backend(self.root, "fake")
+        self.assertIn("timeout", ctx.exception.message)
+
     def test_unknown_placeholder_is_rejected(self):
         port = load_port(self.root, "demo")
         backend = load_backend(self.root, port.backend_name)

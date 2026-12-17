@@ -54,6 +54,11 @@ class Stage:
     optional: bool
     needs: tuple[str, ...]
     description: str | None
+    harness: str | None = None
+    timeout: float | None = None
+
+
+HARNESSES = {"owned"}
 
 
 @dataclass(frozen=True)
@@ -243,6 +248,14 @@ def _parse_stage(raw: Any, where: str) -> Stage:
     description = table.get("description")
     if description is not None and not isinstance(description, str):
         raise ManifestError(f"{where}.description must be a string")
+    harness = table.get("harness")
+    if harness is not None and harness not in HARNESSES:
+        raise ManifestError(f"{where}.harness must be one of {sorted(HARNESSES)}")
+    timeout = table.get("timeout")
+    if timeout is not None:
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not (timeout > 0) or timeout != timeout:
+            raise ManifestError(f"{where}.timeout must be a positive number of seconds")
+        timeout = float(timeout)
     return Stage(
         name=name,
         cmd=cmd or None,
@@ -253,6 +266,8 @@ def _parse_stage(raw: Any, where: str) -> Stage:
         optional=optional,
         needs=_string_list(table.get("needs"), f"{where}.needs"),
         description=description,
+        harness=harness,
+        timeout=timeout,
     )
 
 

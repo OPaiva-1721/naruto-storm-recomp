@@ -11,6 +11,8 @@ import unittest
 from pathlib import Path
 
 from recompkit.context import make_context
+from recompkit.discover import discover
+from recompkit.errors import StageError
 from recompkit.manifest import load_backend, load_port
 from recompkit.plan import plan
 from recompkit.stages import resolve_commands, run_stage
@@ -18,6 +20,15 @@ from recompkit.stages import resolve_commands, run_stage
 from fixtures import make_workspace
 
 STUBS = {
+    "gen_imports.py": (
+        "import json, pathlib, sys\n"
+        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        "out.write_text(json.dumps([\n"
+        "  {'lib': 'cellGcmSys', 'nid': '0x11111111', 'stub': '0x1000', 'name': 'cellGcmInit'},\n"
+        "  {'lib': 'cellSpurs', 'nid': '0x22222222', 'stub': '0x1020'},\n"
+        "  {'lib': 'cellGcmSys', 'nid': '0x33333333', 'stub': '0x1040', 'name': 'cellGcmSetFlip'},\n"
+        "]))\n"
+    ),
     "ppu_loader.py": (
         "import pathlib, sys\n"
         "elf = pathlib.Path(sys.argv[1]); out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
@@ -69,9 +80,46 @@ class Ps3RecompBackendTests(unittest.TestCase):
 
     def test_backend_loads_with_expected_stages(self):
         names = [s.name for s in self.ctx.backend.stages]
-        self.assertEqual(names, ["lift-load", "lift", "hle-nids", "extract-spu", "lift-spu",
-                                 "lift-jobs", "build", "run"])
+        self.assertEqual(names, ["discover", "lift-load", "lift", "hle-nids", "extract-spu",
+                                 "lift-spu", "lift-jobs", "build", "run"])
         self.assertIsNotNone(self.ctx.backend.lock)
+
+    def test_run_stage_declares_owned_harness_and_timeout(self):
+        stage = self.ctx.backend.stage("run")
+        self.assertEqual(stage.harness, "owned")
+        self.assertEqual(stage.timeout, 120.0)
+        names = [step.stage.name for step in plan(self.ctx)]
+        self.assertEqual(names[0], "discover")
+
+    def test_discover_resolves_real_imports_and_modules(self):
+        doc = discover(self.ctx, log=lambda _: None)
+        self.assertEqual(doc["imports"]["source"], "backend")
+        self.assertEqual(doc["imports"]["nid_words"], 3)
+        self.assertEqual(doc["imports"]["named"], 2)
+        self.assertEqual(doc["imports"]["total"], 3)
+        self.assertEqual(doc["imports"]["modules"], ["cellGcmSys", "cellSpurs"])
+        self.assertEqual(doc["modules"]["names"], ["cellGcmSys", "cellSpurs"])
+        self.assertEqual(doc["jobs"], [])
+
+    def test_discover_lists_runtime_dumped_jobs_and_reruns(self):
+        self.assertEqual(discover(self.ctx, log=lambda _: None)["jobs"], [])
+        jobs_dir = self.ctx.work / "spujobs"
+        jobs_dir.mkdir(parents=True, exist_ok=True)
+        (jobs_dir / "spujob_DEADBEEF_8.bin").write_bytes(b"12345678")
+        doc = discover(self.ctx, log=lambda _: None)
+        self.assertEqual(len(doc["jobs"]), 1)
+        job = doc["jobs"][0]
+        self.assertEqual(job["name"], "spujob_DEADBEEF_8.bin")
+        self.assertEqual(job["size"], 8)
+        self.assertEqual(job["source"], "runtime-dump")
+        self.assertEqual(len(job["sha256"]), 64)
+
+    def test_discover_stage_failure_is_reported(self):
+        tool = self.root / "external" / "ps3recomp" / "tools" / "gen_imports.py"
+        tool.write_text("import sys; sys.exit(4)\n", encoding="utf-8")
+        with self.assertRaises(StageError) as exc:
+            discover(self.ctx, log=lambda _: None)
+        self.assertIn("gen_imports.py exited 4", exc.exception.message)
 
     def test_lift_chain_runs_and_caches(self):
         for name in ("lift-load", "lift", "hle-nids"):

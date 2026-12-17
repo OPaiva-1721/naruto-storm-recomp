@@ -77,6 +77,23 @@ def structural_facts(elf: Elf) -> dict[str, Any]:
 
 
 def _merge_backend(doc: dict[str, Any], findings: dict[str, Any]) -> None:
+    imports = findings.get("imports")
+    if isinstance(imports, dict):
+        nids = imports.get("nids")
+        if isinstance(nids, list) and all(isinstance(item, str) for item in nids):
+            merged_imports: dict[str, Any] = {
+                "source": "backend",
+                "nid_words": len(nids),
+                "candidates": nids[:NID_OUTPUT_CAP],
+                "truncated": len(nids) > NID_OUTPUT_CAP,
+            }
+            modules = imports.get("modules")
+            if isinstance(modules, list) and all(isinstance(item, str) for item in modules):
+                merged_imports["modules"] = sorted(set(modules))
+            for key in ("named", "total"):
+                if isinstance(imports.get(key), int) and not isinstance(imports.get(key), bool):
+                    merged_imports[key] = imports[key]
+            doc["imports"] = merged_imports
     jobs = findings.get("jobs")
     if isinstance(jobs, list):
         merged = []
@@ -88,6 +105,8 @@ def _merge_backend(doc: dict[str, Any], findings: dict[str, Any]) -> None:
     modules = findings.get("modules")
     if isinstance(modules, list) and all(isinstance(item, str) for item in modules):
         doc["modules"] = {"source": "backend", "names": sorted(set(modules))}
+    elif doc["imports"].get("modules"):
+        doc["modules"] = {"source": "backend", "names": doc["imports"]["modules"]}
 
 
 def discover(
@@ -124,7 +143,9 @@ def discover(
 
     discover_stage = next((s for s in ctx.backend.stages if s.name == "discover"), None)
     if discover_stage is not None and ctx.port.overrides.get("discover", {}).get("enabled", True) is not False:
-        run_stage(ctx, discover_stage, timeout=timeout, log=log)
+        # Discovery must reflect the current dump and job folder, so it is
+        # never served from the stage cache.
+        run_stage(ctx, discover_stage, timeout=timeout, force=True, log=log)
         findings_path = ctx.resolve(BACKEND_DISCOVERED)
         if findings_path.is_file():
             try:
