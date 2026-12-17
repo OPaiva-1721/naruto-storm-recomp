@@ -1,0 +1,52 @@
+# Reference port profile: Naruto: Ultimate Ninja Storm (PS3, BLES00371 01.00).
+#
+# This is a profile only: the game-specific C++ (main.cpp, stubs.cpp, controls)
+# stays in the port's source tree (see the naruto-storm-recomp repository).
+# Facts that come from the dump -- jobs, modules -- are written by
+# `recompkit discover` into port.discovered.toml, not here.
+schema = 1
+
+[game]
+title_id = "BLES00371"
+title = "Naruto: Ultimate Ninja Storm"
+version = "01.00"
+elf_sha256 = "e7c95248f8016de07f35d35bd58a04d07a9c3e51fd93f25baa680f60f54b72dd"
+
+[backend]
+name = "ps3recomp"
+
+[paths]
+elf = "game/BLES00371/EBOOT.elf"
+work = "build/naruto-storm"
+binary = "{work}/build/NarutoStorm.exe"
+
+[env]
+# Toolchain checkout; override per machine in the shell or here.
+SDK_DIR = "external/ps3recomp"
+# PS3_DEV_FLASH = "firmware/dev_flash"
+
+# Scenes the port claims, with the last recorded evidence.
+[[scenes]]
+name = "boot"
+expect = "pass"
+notes = "menus and videos render"
+
+[[scenes]]
+name = "village"
+expect = "pass"
+notes = "keyboard/mouse basic movement; ~28-30 FPS on the measured street scene"
+
+[[scenes]]
+name = "save-reload"
+expect = "pass"
+notes = "new save created by the game and reloaded in the village"
+
+[[scenes]]
+name = "battle"
+expect = "unknown"
+notes = "full 1v1 not yet verified"
+
+[[scenes]]
+name = "campaign"
+expect = "unknown"
+notes = "full campaign not yet verified"

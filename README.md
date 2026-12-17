@@ -1,0 +1,132 @@
+# recompkit
+
+Pipeline de port de recompilação **agnóstico de toolchain**: descobre o que um
+dump PS3 precisa, planeja e executa estágios com contrato e cache, verifica o
+que foi gerado e registra evidência do que roda.
+
+Nasceu do port do Naruto: Ultimate Ninja Storm, onde o mesmo perfil vivia
+espalhado em três arquivos (`game.json`, `port.ini`, `sdk.lock.json`) e os
+comandos de lift/build estavam fixos no código. Aqui o **ps3recomp é só o
+primeiro backend** — o kit não importa nem conhece o SDK.
+
+```
+KIT      pipeline: discover, plan, stage, verify, evidence     (não sabe de jogo)
+BACKEND  como liftar/compilar: backends/<name>/backend.toml    (não sabe de jogo)
+PORT     o que o jogo é: ports/<game>/port.toml                (não sabe de build)
+```
+
+Python 3.12+, só biblioteca padrão. Sem dependências para instalar.
+
+## Início rápido
+
+```powershell
+# 1. Porta nova (esqueleto de manifest)
+python -m recompkit new demo --title-id BLES12345 --backend fake
+
+# 2. Coloque o EBOOT.elf decifrado onde [paths].elf aponta
+# 3. Descubra o perfil a partir do dump -> ports/demo/port.discovered.toml
+python -m recompkit discover demo
+
+# 4. Veja o que rodaria, e por quê
+python -m recompkit plan demo
+
+# 5. Rode um estágio por vez (nunca roda pré-requisitos sozinho)
+python -m recompkit stage demo lift
+python -m recompkit stage demo build
+python -m recompkit stage demo run --timeout 60
+
+# 6. Verifique e registre evidência
+python -m recompkit verify demo --publication
+python -m recompkit evidence demo boot --result pass --note "primeiro frame"
+python -m recompkit status demo
+```
+
+O backend `fake` só escreve arquivos de mentira — é a prova viva de que o kit
+não depende do ps3recomp, e é a base dos testes.
+
+O perfil de referência do Naruto está em `ports/naruto-storm/port.toml`
+(sem dump, `plan` mostra `missing-input` em tudo — correto).
+
+## Comandos
+
+| Comando | O que faz |
+| --- | --- |
+| `new <game>` | cria `ports/<game>/port.toml` a partir do template |
+| `discover <game>` | inspeciona o ELF e escreve `port.discovered.toml` (determinístico, diffável) |
+| `plan <game>` | grafo de estágios em ordem topológica e status: `cached`, `pending`, `stale`, `missing-input`, `skipped`, `disabled` |
+| `stage <game> <stage>` | executa **um** estágio (`--dry-run`, `--force`, `--timeout`) |
+| `verify <game>` | manifest × dump, integridade do cache, `--publication` varre o repo por artefatos de jogo |
+| `evidence <game> <scene>` | grava `evidence/<game>/<scene>.json` com resultado, ambiente e hashes |
+| `status <game>` | cenas declaradas × último resultado registrado |
+
+Erros sempre saem como `error: ...` + `next: ...`.
+
+## Layout
+
+```
+recompkit/          pacote (manifest, elf, discover, plan, stages, verify, evidence, cli)
+backends/
+  fake/             backend sintético para testes
+  ps3recomp/        adapter real (backend.toml + lock.json + adapter.py)
+ports/
+  naruto-storm/     perfil de referência
+tests/              suíte sintética (nenhum dado de jogo)
+docs/DESIGN.md      decisões de arquitetura
+```
+
+Quatro arquivos, cada um com um dono:
+
+| Arquivo | Dono | Conteúdo |
+| --- | --- | --- |
+| `ports/<game>/port.toml` | pessoa | identidade, caminhos, cenas, overrides |
+| `ports/<game>/port.discovered.toml` | `discover` | ELF, memória, NIDs, jobs, módulos |
+| `backends/<name>/backend.toml` | toolchain | estágios, comandos, inputs/outputs |
+| `backends/<name>/lock.json` | pin | commit upstream do SDK; muda → invalida cache |
+
+Reprodutibilidade = hash desses arquivos + hash do ELF. Nada de estado
+escondido fora de `build/`.
+
+## Estágios e contrato
+
+Um estágio é **um comando** (ou um hook em `adapter.py`) com:
+
+- `inputs` — precisam existir antes; falta = erro acionável (ou `skipped` se `optional`).
+- `outputs` — precisam existir depois, e só podem ficar dentro de `build/<game>`.
+- `env` — variáveis expandidas com `{root}`, `{work}`, `{port}`, `{backend}`, `{elf}`, `{stem}`, `{game}`, `{prefix}`, `{title_id}`, `{sdk}`, `{binary}`, `{source}`.
+- `needs` — ordena o grafo; `plan` detecta ciclo e dependência inexistente.
+
+O cache é por hash de (kit, backend, lock, comando, env declarado, inputs).
+Mudou o ELF? `lift` vira `stale` e roda de novo; o resto continua `cached`.
+Estágio sem `outputs` (ex.: `run`) nunca é cacheado.
+
+## Adicionar um backend
+
+Crie `backends/<nome>/backend.toml` com `[[stages]]` (`name`, `cmd` **ou**
+`hook`, `inputs`, `outputs`, `needs`, `optional`). Se precisar de lógica
+(sequência de comandos, `vcvars` no Windows), crie `adapter.py` ao lado com
+uma função por `hook`. Nada no kit muda.
+
+O backend `ps3recomp` é o exemplo completo: 8 estágios (`lift-load`, `lift`,
+`hle-nids`, `extract-spu`, `lift-spu`, `lift-jobs`, `build`, `run`), um
+`lock.json` e dois hooks. `tests/test_ps3recomp_backend.py` exercita o adapter
+contra stubs do SDK, sem dump nem SDK real.
+
+## Limites conhecidos (v0.1)
+
+- Descoberta estrutural é heurística: NIDs vêm de seções convencionais
+  (`.rodata.sceNid` etc.); jobs e módulos vêm do estágio `discover` do backend.
+- Descoberta de assets/formato de arquivos do jogo é fora de escopo.
+- Sem GUI e sem instalador: este é o motor, não o produto empacotado.
+- Timeout encerra o processo direto; árvores de processo (launcher → jogo)
+  ainda precisam do tratamento dedicado que o `tools/port.py` do Naruto tem.
+- `verify --publication` é uma varredura de higiene, não um scanner de segredos.
+
+## Testes
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+Tudo sintético: um ELF64 PPC64 big-endian é construído em memória, o backend
+`fake` gera saídas de mentira, e o backend `ps3recomp` roda contra stubs do
+SDK. Nenhum dump, firmware ou dado de jogo é necessário.

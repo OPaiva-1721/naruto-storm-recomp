@@ -1,0 +1,86 @@
+# Adapter for sp00nznet/ps3recomp (PPU/SPU lifters + runtime).
+#
+# Mirrors the stages that used to live inside tools/port.py, but as data:
+# one stage = one command, with declared inputs/outputs so the kit can cache
+# and verify it. The SDK checkout is `{sdk}` (port.toml [env] SDK_DIR, default
+# external/ps3recomp under the workspace root).
+#
+# `decrypt` is intentionally not a stage: producing the decrypted EBOOT.elf
+# from EBOOT.BIN is a one-off prerequisite done with RPCS3 (--decrypt).
+schema = 1
+
+[backend]
+name = "ps3recomp"
+version = "0.1.0"
+description = "Adapter for sp00nznet/ps3recomp: PPU/SPU lifters, runtime build, run."
+lock = "lock.json"
+
+# [stages] ----------------------------------------------------------------
+
+[[stages]]
+name = "lift-load"
+cmd = ["python", "{sdk}/tools/ppu_loader.py", "{elf}", "-o", "{work}/out"]
+inputs = ["{elf}"]
+outputs = ["{work}/out/{stem}.functions.json", "{work}/out/{stem}.imports.json"]
+description = "Load the ELF and dump its function table and imports."
+
+[[stages]]
+name = "lift"
+needs = ["lift-load"]
+cmd = ["python", "{sdk}/tools/ppu_lifter.py", "{elf}",
+       "--functions", "{work}/out/{stem}.functions.json",
+       "--hle-stubs", "{work}/out/{stem}.imports.json",
+       "--output", "{work}/recompiled"]
+inputs = ["{elf}", "{work}/out/{stem}.functions.json", "{work}/out/{stem}.imports.json"]
+outputs = ["{work}/recompiled/ppu_recomp.h"]
+description = "Lift the PPU code of the ELF into C."
+
+[[stages]]
+name = "hle-nids"
+needs = ["lift"]
+cmd = ["python", "{sdk}/tools/gen_hle_nids.py", "--all",
+       "--out", "{work}/recompiled/ppu_hle_nids.cpp"]
+inputs = ["{work}/recompiled/ppu_recomp.h"]
+outputs = ["{work}/recompiled/ppu_hle_nids.cpp"]
+description = "Generate the HLE NID -> handler table from the SDK modules."
+
+[[stages]]
+name = "extract-spu"
+cmd = ["python", "{sdk}/tools/extract_spu_images.py", "{elf}", "--output", "{work}/images"]
+inputs = ["{elf}"]
+outputs = ["{work}/images"]
+description = "Split the ELF's embedded SPU images into separate files."
+
+[[stages]]
+name = "lift-spu"
+needs = ["extract-spu"]
+hook = "lift_spu"
+inputs = ["{work}/images"]
+outputs = ["{work}/spu/spu_workloads.c"]
+description = "Lift SPU images and register them on the runtime."
+
+[[stages]]
+name = "lift-jobs"
+needs = ["lift-spu"]
+optional = true
+cmd = ["python", "{root}/tools/lift_spurs_jobs.py", "--jobs", "{work}/spujobs",
+       "--out", "{work}/spu", "--prefix", "{prefix}", "--sdk", "{sdk}"]
+inputs = ["{work}/spujobs"]
+outputs = ["{work}/spu/spujobs_{prefix}.c"]
+description = "Lift dumped SPURS jobs; skipped when {work}/spujobs has not been collected."
+
+[[stages]]
+name = "build"
+needs = ["lift", "hle-nids"]
+hook = "build"
+inputs = ["{work}/recompiled/ppu_recomp.h", "{work}/out/{stem}.functions.json"]
+outputs = ["{binary}"]
+description = "Configure and build the port; uses vcvars64 on Windows."
+
+[[stages]]
+name = "run"
+needs = ["build"]
+cmd = ["{binary}", "{elf}"]
+inputs = ["{binary}", "{elf}"]
+outputs = []
+description = "Launch the port. No declared outputs, so it is never cached."

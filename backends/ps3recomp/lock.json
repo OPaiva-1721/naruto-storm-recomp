@@ -1,0 +1,6 @@
+{
+  "upstream": "https://github.com/sp00nznet/ps3recomp",
+  "base": "39a36296511c445707adabcd312f0b740cfbd694",
+  "expected_tree": "81f9a17ef2e139348f6159dff32b3182ccaa54f9",
+  "note": "Pinned upstream commit for this adapter. Ports may pin their own SDK tree and patch on top of this base; changing this file invalidates every cached stage."
+}

@@ -1,0 +1,47 @@
+# Synthetic backend used by the test-suite.
+#
+# It proves the kit does not depend on ps3recomp: every stage only writes
+# placeholder files. If a kit feature works with this backend, that feature
+# is toolchain-agnostic by construction.
+schema = 1
+
+[backend]
+name = "fake"
+version = "0.1.0"
+description = "Synthetic backend for tests; writes placeholder artifacts."
+
+[[stages]]
+name = "discover"
+cmd = ["python", "{backend}/fake_stage.py", "discover", "{work}"]
+inputs = ["{elf}"]
+outputs = ["{work}/discovered.json"]
+description = "Reports a fixed job table and module list, as a real loader would."
+
+[[stages]]
+name = "lift"
+cmd = ["python", "{backend}/fake_stage.py", "lift", "{work}"]
+inputs = ["{elf}"]
+outputs = ["{work}/recompiled/ppu_recomp.h"]
+
+[[stages]]
+name = "build"
+needs = ["lift"]
+cmd = ["python", "{backend}/fake_stage.py", "build", "{work}"]
+inputs = ["{work}/recompiled/ppu_recomp.h"]
+outputs = ["{work}/out/game.exe"]
+
+[[stages]]
+name = "package"
+needs = ["build"]
+hook = "package"
+inputs = ["{work}/out/game.exe"]
+outputs = ["{work}/out/package.txt"]
+description = "Uses an adapter.py hook instead of a static command."
+
+[[stages]]
+name = "run"
+needs = ["package"]
+cmd = ["python", "{backend}/fake_stage.py", "run", "{work}"]
+inputs = ["{work}/out/package.txt", "{elf}"]
+outputs = []
+description = "No declared outputs: always executes, never cached."

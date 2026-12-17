@@ -1,0 +1,116 @@
+"""The ps3recomp adapter is exercised against stub SDK tools.
+
+No real SDK or dump is needed: stub scripts named like the toolkit's tools
+receive the exact arguments the adapter passes and produce the declared
+outputs. This catches drift between backend.toml commands and their outputs.
+"""
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+from recompkit.context import make_context
+from recompkit.manifest import load_backend, load_port
+from recompkit.plan import plan
+from recompkit.stages import resolve_commands, run_stage
+
+from fixtures import make_workspace
+
+STUBS = {
+    "ppu_loader.py": (
+        "import pathlib, sys\n"
+        "elf = pathlib.Path(sys.argv[1]); out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        "out.mkdir(parents=True, exist_ok=True)\n"
+        "(out / (elf.stem + '.functions.json')).write_text('[]')\n"
+        "(out / (elf.stem + '.imports.json')).write_text('[]')\n"
+    ),
+    "ppu_lifter.py": (
+        "import pathlib, sys\n"
+        "out = pathlib.Path(sys.argv[sys.argv.index('--output') + 1])\n"
+        "out.mkdir(parents=True, exist_ok=True)\n"
+        "(out / 'ppu_recomp.h').write_text('/* lifted */')\n"
+    ),
+    "gen_hle_nids.py": (
+        "import pathlib, sys\n"
+        "pathlib.Path(sys.argv[sys.argv.index('--out') + 1]).write_text('/* nids */')\n"
+    ),
+    "extract_spu_images.py": (
+        "import pathlib, sys\n"
+        "out = pathlib.Path(sys.argv[sys.argv.index('--output') + 1])\n"
+        "out.mkdir(parents=True, exist_ok=True)\n"
+        "(out / 'image_0.bin').write_bytes(b'img')\n"
+    ),
+    "build_spu_workloads.py": (
+        "import pathlib, sys\n"
+        "out = pathlib.Path(sys.argv[sys.argv.index('--out') + 1])\n"
+        "out.parent.mkdir(parents=True, exist_ok=True)\n"
+        "out.write_text('/* spu */')\n"
+    ),
+}
+
+
+class Ps3RecompBackendTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        make_workspace(self.root, backend="ps3recomp")
+        tools = self.root / "external" / "ps3recomp" / "tools"
+        tools.mkdir(parents=True)
+        for name, source in STUBS.items():
+            (tools / name).write_text(source, encoding="utf-8")
+        port = load_port(self.root, "demo")
+        self.ctx = make_context(self.root, port, load_backend(self.root, port.backend_name))
+
+    def _run(self, name, **kwargs):
+        kwargs.setdefault("log", lambda _: None)
+        return run_stage(self.ctx, self.ctx.backend.stage(name), **kwargs)
+
+    def test_backend_loads_with_expected_stages(self):
+        names = [s.name for s in self.ctx.backend.stages]
+        self.assertEqual(names, ["lift-load", "lift", "hle-nids", "extract-spu", "lift-spu",
+                                 "lift-jobs", "build", "run"])
+        self.assertIsNotNone(self.ctx.backend.lock)
+
+    def test_lift_chain_runs_and_caches(self):
+        for name in ("lift-load", "lift", "hle-nids"):
+            self.assertEqual(self._run(name)["status"], "ran", name)
+        header = self.ctx.work / "recompiled" / "ppu_recomp.h"
+        self.assertTrue(header.is_file())
+        self.assertEqual(self._run("lift")["status"], "cached")
+
+    def test_lift_spu_hook_expands_to_sdk_commands(self):
+        self._run("extract-spu")
+        commands = resolve_commands(self.ctx, self.ctx.backend.stage("lift-spu"))
+        self.assertEqual(len(commands), 1)
+        self.assertIn("build_spu_workloads.py", commands[0][1])
+        self.assertIn("demo_spu_register_all", commands[0])
+        result = self._run("lift-spu")
+        self.assertEqual(result["status"], "ran")
+        self.assertTrue((self.ctx.work / "spu" / "spu_workloads.c").is_file())
+
+    def test_lift_jobs_is_skipped_without_collected_jobs(self):
+        steps = {step.stage.name: step for step in plan(self.ctx)}
+        self.assertEqual(steps["lift-jobs"].status, "skipped")
+
+    def test_build_hook_emits_cmake_commands(self):
+        self._run("lift-load")
+        self._run("lift")
+        commands = resolve_commands(self.ctx, self.ctx.backend.stage("build"))
+        if os.name == "nt":
+            self.assertEqual(len(commands), 1)
+            self.assertEqual(commands[0][:3], ["cmd.exe", "/d", "/c"])
+            script = Path(commands[0][3])
+            self.assertTrue(script.is_file())
+            text = script.read_text(encoding="utf-8")
+            self.assertIn("vcvars64.bat", text)
+            self.assertIn("cmake -S", text)
+            self.assertIn("-DPS3RECOMP_DIR=", text)
+        else:
+            self.assertEqual(len(commands), 3)
+            self.assertEqual(commands[0][:3], ["cmake", "-S", commands[0][2]])
+
+
+if __name__ == "__main__":
+    unittest.main()
